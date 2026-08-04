@@ -2755,7 +2755,13 @@ Each phase ends with a real operator path and a recovery test.
 
 ### Release distribution
 
+- publishing is an explicit owner action on the current exact `main` commit;
+  the owner selects a patch, minor, or major increment and automation creates
+  the version tag only after source and assets pass verification;
 - every supported OS/architecture asset is produced from the same tagged commit;
+- deterministic release notes group every commit since the prior version and
+  link the full comparison, including direct-to-`main` work without a pull
+  request;
 - the M5 installer rejects a release unless the REST response has the exact tag,
   `immutable: true`, exact asset name, expected size, and a `sha256:` digest that
   matches the downloaded exact-tag asset;

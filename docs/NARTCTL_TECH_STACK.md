@@ -1162,10 +1162,22 @@ static Go executables. Do not package them through npm.
 
 ### GitHub Release contract
 
-GitHub Actions publishes releases only from exact `vX.Y.Z` tags after
-`mise run check`, Playwright, and the supported build matrix pass. Enable GitHub
-release immutability for the repository. The workflow uploads and publishes the
-complete matrix once; it never edits an already published release.
+GitHub Actions publishes through an explicit `workflow_dispatch` release action,
+not from an owner-pushed tag. The owner selects `patch`, `minor`, or `major` for
+the exact current `main` commit. Repository-owned Node code finds the highest
+reachable stable tag, calculates the next version, and generates bounded
+Markdown notes from the conventional commit subjects since that tag. Direct
+commits are therefore represented without requiring a pull request or a
+workflow-authored changelog commit.
+
+The release workflow reruns `mise run check`, Playwright, and the supported
+build matrix before creating external release state. Immediately before
+publication it confirms that the selected commit is still remote `main`. The
+REST publisher rejects an existing version tag or release, creates a draft
+release whose new tag targets the exact verified commit, uploads the complete
+matrix, verifies that tag resolution, and then publishes. Enable GitHub release
+immutability for the repository. The workflow never edits an already published
+release. `docs/RELEASING.md` is the operator runbook.
 
 The initial asset matrix is:
 

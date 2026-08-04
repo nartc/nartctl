@@ -28,7 +28,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					environment: "node",
-					include: ["packages/**/*.test.ts"],
+					include: ["packages/**/*.test.ts", "tooling/**/*.test.mjs"],
 					name: "node",
 				},
 			},

@@ -1,17 +1,35 @@
 name: Release
 
 on:
-  push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semantic version increment
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
+
+concurrency:
+  group: nartctl-release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: macos-15
     steps:
-      - name: Check out exact tag
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Releases must be dispatched from main" >&2
+          exit 1
+      - name: Check out selected main commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -22,15 +40,30 @@ jobs:
           install: false
       - name: Bootstrap
         run: mise install
+      - name: Plan version and release notes
+        id: plan
+        env:
+          RELEASE_BUMP: ${{ inputs.bump }}
+        run: node tooling/release/plan.mjs
       - name: Verify source
         run: |
           mise run check
           mise run test:e2e
       - name: Build exact asset matrix
+        env:
+          NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
         run: |
           mise run release:build
           mise run release:verify
-      - name: Publish immutable-tag release assets
+      - name: Require selected commit to remain main
+        run: |
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+      - name: Publish immutable release with generated notes
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NARTCTL_COMMIT: ${{ steps.plan.outputs.commit }}
+          NARTCTL_RELEASE_NOTES: ${{ steps.plan.outputs.notes_path }}
+          NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
         run: node tooling/release/publish.mjs

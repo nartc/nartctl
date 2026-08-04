@@ -28,3 +28,12 @@ mise run build
 
 The architecture and technology specifications are maintained in
 [`docs/`](./docs/) as the authoritative planning documents for this repository.
+
+## Releases
+
+Normal pushes run CI without publishing. Use the explicit GitHub Actions release
+workflow to choose a patch, minor, or major increment after `main` is ready. The
+workflow generates commit-based release notes, verifies the exact source and
+asset matrix, then creates the version tag and immutable GitHub Release. See
+[`docs/RELEASING.md`](./docs/RELEASING.md) for the operator procedure and
+failure contract.
