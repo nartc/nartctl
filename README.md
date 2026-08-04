@@ -33,7 +33,8 @@ The architecture and technology specifications are maintained in
 
 Normal pushes run CI without publishing. Use the explicit GitHub Actions release
 workflow to choose a patch, minor, or major increment after `main` is ready. The
-workflow generates commit-based release notes, verifies the exact source and
-asset matrix, then creates the version tag and immutable GitHub Release. See
+workflow requires successful CI for the exact source commit, generates
+commit-based release notes, builds and verifies the versioned asset matrix, then
+creates the version tag and immutable GitHub Release. See
 [`docs/RELEASING.md`](./docs/RELEASING.md) for the operator procedure and
 failure contract.

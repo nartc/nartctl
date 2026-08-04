@@ -1170,12 +1170,16 @@ Markdown notes from the conventional commit subjects since that tag. Direct
 commits are therefore represented without requiring a pull request or a
 workflow-authored changelog commit.
 
-The release workflow reruns `mise run check`, Playwright, and the supported
-build matrix before creating external release state. Immediately before
-publication it confirms that the selected commit is still remote `main`. The
-REST publisher rejects an existing version tag or release, creates a draft
-release whose new tag targets the exact verified commit, uploads the complete
-matrix, verifies that tag resolution, and then publishes. Enable GitHub release
+The release workflow requires a successful `CI` push run on `main` for the exact
+selected source commit instead of rerunning `mise run check`, Playwright, and
+the ordinary build. It still runs the supported release build matrix because CI
+uses `dev` metadata while the semantic version selected at dispatch must be
+embedded in every published binary. The release-only verifier checks asset
+names, archive contents, version, and commit. Immediately before publication
+the workflow confirms that the selected commit is still remote `main`. The REST
+publisher rejects an existing version tag or release, creates a draft release
+whose new tag targets the exact verified commit, uploads the complete matrix,
+verifies that tag resolution, and then publishes. Enable GitHub release
 immutability for the repository. The workflow never edits an already published
 release. `docs/RELEASING.md` is the operator runbook.
 
@@ -1199,12 +1203,14 @@ There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
 Hosts. M5 receives the Effect CLI inside its Controller archive; m2 and tower
 receive `nartctl-host`, whose diagnostic subcommands require no Node runtime.
 
-Publishing is owned by the repository workflow. It calls GitHub's REST API with
-the workflow's ephemeral `GITHUB_TOKEN` and only the narrow release permissions;
-no `gh` executable is used locally, on the physical machines, or by the release
-script. Actions are pinned to reviewed commit SHAs. `mise run release:build` and
-`mise run release:verify` are non-publishing local gates; pushing the reviewed
-tag is the only release trigger.
+Publishing is owned by the repository workflow. Its ephemeral `GITHUB_TOKEN`
+has Actions read access for the exact-commit CI gate and handles non-publishing
+repository reads. Only the final publisher receives `NARTCTL_RELEASE_TOKEN`, a
+fine-grained credential limited to this repository with Contents and Workflows
+read/write access. No `gh` executable is used locally, on the physical machines,
+or by the release script. Actions are pinned to reviewed commit SHAs.
+`mise run release:build` and `mise run release:verify` are non-publishing local
+gates; the explicit `workflow_dispatch` action is the only release trigger.
 
 Repository-owned Node code shared by `install:m5` and `install:host` calls the
 GitHub REST endpoint for the exact release tag. Closed Effect Schemas require the

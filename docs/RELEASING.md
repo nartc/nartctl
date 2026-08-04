@@ -15,10 +15,11 @@ is a fine-grained personal access token with:
 - **Workflows: Read and write**.
 
 The workflow uses GitHub's built-in token for draft discovery and asset
-recovery. It exposes `NARTCTL_RELEASE_TOKEN` only to an initial presence check
-and the final publisher. The Workflows permission is required when recovering a
-draft whose source predates the current release workflow, because publishing
-that draft creates its immutable tag at the earlier commit.
+recovery and to read the CI result for the exact release commit. It exposes
+`NARTCTL_RELEASE_TOKEN` only to an initial presence check and the final
+publisher. The Workflows permission is required when recovering a draft whose
+source predates the current release workflow, because publishing that draft
+creates its immutable tag at the earlier commit.
 
 ## Start a release
 
@@ -44,11 +45,12 @@ The workflow:
 3. detects a complete draft for that version and, when present, downloads its
    assets with authenticated size and SHA-256 verification before selecting the
    draft's exact source commit;
-4. rejects an empty release, malformed history, dirty checkout, or version which
+4. requires a successful `CI` push run on `main` for the exact selected source
+   commit;
+5. rejects an empty release, malformed history, dirty checkout, or version which
    already has a local tag;
-5. generates bounded Markdown release notes from every commit since the prior
+6. generates bounded Markdown release notes from every commit since the prior
    release;
-6. reruns `mise run check` and `mise run test:e2e` on the exact release source;
 7. builds a fresh asset matrix or verifies the recovered matrix, including the
    calculated version and selected commit embedded in binary metadata;
 8. confirms that the workflow commit is still the tip of remote `main` and that
@@ -59,6 +61,14 @@ The workflow:
     asset;
 11. publishes the draft with that exact target commit so GitHub creates and
     locks the tag, then reads the tag back to verify its commit.
+
+The release job does not rerun the formatting, policy, typecheck, unit, browser,
+or ordinary build checks owned by CI. It verifies the exact successful CI run
+through GitHub's Actions API instead. It still performs `release:build` because
+ordinary CI builds use `dev` metadata while the semantic version is selected
+only when the release is dispatched. That selected version and source commit
+must be embedded in the published binaries. `release:verify` then validates the
+release-only asset names, archive contents, and embedded metadata.
 
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.

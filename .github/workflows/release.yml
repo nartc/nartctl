@@ -14,6 +14,7 @@ on:
           - major
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -62,6 +63,11 @@ jobs:
           NARTCTL_COMMIT: ${{ steps.candidate.outputs.commit }}
           NARTCTL_VERSION: ${{ steps.candidate.outputs.version }}
         run: node tooling/release/prepare.mjs
+      - name: Require successful CI for the exact release source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NARTCTL_COMMIT: ${{ steps.source.outputs.commit }}
+        run: node tooling/release/require-ci.mjs
       - name: Check out the exact release source
         env:
           NARTCTL_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
@@ -82,10 +88,6 @@ jobs:
           NARTCTL_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
           NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
         run: test "$NARTCTL_VERSION" = "$NARTCTL_CANDIDATE_VERSION"
-      - name: Verify source
-        run: |
-          mise run check
-          mise run test:e2e
       - name: Build exact asset matrix
         if: steps.source.outputs.resuming != 'true'
         env:

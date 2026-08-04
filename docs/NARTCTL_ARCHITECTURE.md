@@ -788,9 +788,12 @@ templates and installation metadata, but they do not bundle Tailscale,
 1Password, Firecracker, vfkit, or other machine prerequisites.
 
 Repository release immutability is enabled. The release workflow publishes the
-complete asset matrix once from an exact tag by calling GitHub's REST API with
-the workflow's ephemeral `GITHUB_TOKEN`; publishing does not require GitHub CLI
-locally or on a runner. The owner-run M5 installer queries the exact release by
+complete asset matrix once from an exact tag by calling GitHub's REST API. It
+uses the workflow's ephemeral `GITHUB_TOKEN` for repository and Actions reads,
+and exposes a repository-scoped release credential only to the final publishing
+boundary; publishing does not require GitHub CLI locally or on a runner. The
+workflow accepts a release source only when that exact `main` commit has a
+successful CI push run. The owner-run M5 installer queries the exact release by
 tag, requires `immutable: true`, selects an exact asset name, requires its
 `sha256:` digest and expected size, downloads it over HTTPS, and verifies both
 before staging. It then installs M5 assets locally or copies the exact Host and
