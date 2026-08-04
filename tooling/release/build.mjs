@@ -66,4 +66,9 @@ for (const asset of [
 	cpSync(resolve(repositoryRoot, "dist/bin", asset[1]), resolve(releaseRoot, asset[0]));
 }
 
-process.stdout.write(`${readdirSync(releaseRoot).map(basename).sort().join("\n")}\n`);
+process.stdout.write(
+	`${readdirSync(releaseRoot)
+		.map((name) => basename(name))
+		.sort()
+		.join("\n")}\n`,
+);
