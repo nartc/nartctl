@@ -42,8 +42,8 @@ The workflow:
    version;
 10. creates a draft release targeting the exact commit and uploads every verified
     asset;
-11. creates a lightweight tag directly at that commit, reads the tag back, and
-    only then publishes the release.
+11. publishes the draft with that exact target commit so GitHub creates and
+    locks the tag, then reads the tag back to verify its commit.
 
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.

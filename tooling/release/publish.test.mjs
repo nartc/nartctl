@@ -42,6 +42,14 @@ const draftRelease = (assets, overrides = {}) => ({
 	...overrides,
 });
 
+const publishedRelease = (overrides = {}) => ({
+	draft: false,
+	immutable: true,
+	tag_name: tag,
+	target_commitish: commit,
+	...overrides,
+});
+
 const withReleaseFiles = async (run) => {
 	const root = mkdtempSync(join(tmpdir(), "nartctl-release-publish-"));
 	const releaseRoot = join(root, "release");
@@ -91,7 +99,7 @@ const publish = ({ notesPath, releaseRoot, request }) =>
 	});
 
 describe("release publication", () => {
-	it("creates and verifies the exact tag before publishing a new release", async () => {
+	it("publishes a verified draft and then verifies GitHub's exact tag", async () => {
 		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
 			const calls = [];
 			const responses = [
@@ -99,9 +107,8 @@ describe("release publication", () => {
 				new Response(null, { status: 404 }),
 				jsonResponse(draftRelease([]), 201),
 				...assetNames.map((name) => jsonResponse(assets.get(name), 201)),
-				jsonResponse(tagResponse(), 201),
+				jsonResponse(publishedRelease()),
 				jsonResponse(tagResponse()),
-				jsonResponse({ draft: false, tag_name: tag }),
 			];
 
 			await publish({
@@ -110,7 +117,7 @@ describe("release publication", () => {
 				request: queuedRequest(responses, calls),
 			});
 
-			expect(calls).toHaveLength(11);
+			expect(calls).toHaveLength(10);
 			expect(JSON.parse(calls[2].init.body)).toMatchObject({
 				body: notes,
 				draft: true,
@@ -119,15 +126,12 @@ describe("release publication", () => {
 			});
 			expect(calls[8]).toMatchObject({
 				init: {
-					body: JSON.stringify({ ref: `refs/tags/${tag}`, sha: commit }),
-					method: "POST",
+					body: JSON.stringify({ draft: false, tag_name: tag, target_commitish: commit }),
+					method: "PATCH",
 				},
-				url: "https://api.example/repos/nartc/nartctl/git/refs",
+				url: "https://api.example/repos/nartc/nartctl/releases/42",
 			});
-			expect(calls[10].init).toMatchObject({
-				body: JSON.stringify({ draft: false }),
-				method: "PATCH",
-			});
+			expect(calls[9].url).toContain(`/git/ref/tags/${tag}`);
 			expect(calls[0].init.headers.Authorization).toBe("Bearer workflow-token");
 		});
 	});
@@ -138,9 +142,8 @@ describe("release publication", () => {
 			const responses = [
 				jsonResponse([draftRelease([...assets.values()])]),
 				new Response(null, { status: 404 }),
-				jsonResponse(tagResponse(), 201),
+				jsonResponse(publishedRelease()),
 				jsonResponse(tagResponse()),
-				jsonResponse({ draft: false, tag_name: tag }),
 			];
 
 			await publish({
@@ -149,9 +152,12 @@ describe("release publication", () => {
 				request: queuedRequest(responses, calls),
 			});
 
-			expect(calls).toHaveLength(5);
+			expect(calls).toHaveLength(4);
 			expect(calls.every(({ url }) => !url.startsWith("https://uploads.example"))).toBe(true);
-			expect(calls[2].url).toBe("https://api.example/repos/nartc/nartctl/git/refs");
+			expect(calls[2]).toMatchObject({
+				init: { method: "PATCH" },
+				url: "https://api.example/repos/nartc/nartctl/releases/42",
+			});
 		});
 	});
 
@@ -161,8 +167,8 @@ describe("release publication", () => {
 			const responses = [
 				jsonResponse([draftRelease([...assets.values()])]),
 				jsonResponse(tagResponse()),
+				jsonResponse(publishedRelease()),
 				jsonResponse(tagResponse()),
-				jsonResponse({ draft: false, tag_name: tag }),
 			];
 
 			await publish({
@@ -173,6 +179,41 @@ describe("release publication", () => {
 
 			expect(calls).toHaveLength(4);
 			expect(calls.every(({ init }) => init.method !== "POST")).toBe(true);
+		});
+	});
+
+	it("refuses a published response which is not immutable", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const responses = [
+				jsonResponse([draftRelease([...assets.values()])]),
+				new Response(null, { status: 404 }),
+				jsonResponse(publishedRelease({ immutable: false })),
+			];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow("unexpected identity or state");
+		});
+	});
+
+	it("detects a GitHub-created tag which points to the wrong commit", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const responses = [
+				jsonResponse([draftRelease([...assets.values()])]),
+				new Response(null, { status: 404 }),
+				jsonResponse(publishedRelease()),
+				jsonResponse(tagResponse(otherCommit)),
+			];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow(`Tag ${tag} does not resolve directly to ${commit}`);
 		});
 	});
 

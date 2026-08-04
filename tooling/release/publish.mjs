@@ -134,13 +134,11 @@ export const publishRelease = async ({
 		`${selectedApiRoot}/git/ref/tags/${encodeURIComponent(tag)}`,
 		{ headers },
 	);
-	let tagExists = false;
 	if (existingTagResponse.ok) {
 		if (releaseData === undefined) {
 			throw new Error(`Refusing existing tag ${tag} without a matching draft release`);
 		}
 		assertTag({ commit, tag, tagData: await existingTagResponse.json() });
-		tagExists = true;
 	} else if (existingTagResponse.status !== 404) {
 		throw new Error(`Reading tag ${tag} failed with HTTP ${existingTagResponse.status}`);
 	}
@@ -201,30 +199,8 @@ export const publishRelease = async ({
 		assertReleaseAsset({ asset: await uploaded.json(), expected, tag });
 	}
 
-	if (!tagExists) {
-		const createdTag = await request(`${selectedApiRoot}/git/refs`, {
-			body: JSON.stringify({ ref: `refs/tags/${tag}`, sha: commit }),
-			headers: { ...headers, "Content-Type": "application/json" },
-			method: "POST",
-		});
-		if (!createdTag.ok) {
-			throw new Error(
-				`Creating tag ${tag} failed with HTTP ${createdTag.status}: ${await createdTag.text()}`,
-			);
-		}
-		assertTag({ commit, tag, tagData: await createdTag.json() });
-	}
-	const verifiedTag = await request(
-		`${selectedApiRoot}/git/ref/tags/${encodeURIComponent(tag)}`,
-		{ headers },
-	);
-	if (!verifiedTag.ok) {
-		throw new Error(`Reading created tag failed with HTTP ${verifiedTag.status}`);
-	}
-	assertTag({ commit, tag, tagData: await verifiedTag.json() });
-
 	const published = await request(`${selectedApiRoot}/releases/${releaseData.id}`, {
-		body: JSON.stringify({ draft: false }),
+		body: JSON.stringify({ draft: false, tag_name: tag, target_commitish: commit }),
 		headers: { ...headers, "Content-Type": "application/json" },
 		method: "PATCH",
 	});
@@ -234,9 +210,23 @@ export const publishRelease = async ({
 		);
 	}
 	const publishedData = await published.json();
-	if (publishedData?.tag_name !== tag || publishedData.draft !== false) {
+	if (
+		publishedData?.tag_name !== tag ||
+		publishedData.target_commitish !== commit ||
+		publishedData.draft !== false ||
+		publishedData.immutable !== true
+	) {
 		throw new Error("GitHub published a release with unexpected identity or state");
 	}
+
+	const verifiedTag = await request(
+		`${selectedApiRoot}/git/ref/tags/${encodeURIComponent(tag)}`,
+		{ headers },
+	);
+	if (!verifiedTag.ok) {
+		throw new Error(`Reading published tag failed with HTTP ${verifiedTag.status}`);
+	}
+	assertTag({ commit, tag, tagData: await verifiedTag.json() });
 };
 
 const main = async () => {
