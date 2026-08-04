@@ -13,6 +13,9 @@ export default defineConfig({
 			"@nartctl/domain": fileURLToPath(
 				new URL("./packages/domain/src/index.ts", import.meta.url),
 			),
+			"@nartctl/installer": fileURLToPath(
+				new URL("./packages/installer/src/index.ts", import.meta.url),
+			),
 			"@nartctl/protocol": fileURLToPath(
 				new URL("./packages/protocol/src/index.ts", import.meta.url),
 			),

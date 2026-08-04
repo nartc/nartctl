@@ -995,6 +995,80 @@ belong to Host readiness and the architecture's deliberate machine setup. They
 are not hidden inside a developer bootstrap or installed onto arbitrary
 machines by `mise install`.
 
+Tower pins Firecracker `v1.15.1` for the Phase 1 vertical slice. Install the
+official `firecracker-v1.15.1-x86_64.tgz` release asset only after its exact size
+of `7622285` bytes and SHA-256 digest
+`d4a32ab2322d887ca1bc4a4e7afa9cc35393e6362dfc2b3becb389d362e4275a` are
+verified. Both `firecracker` and `jailer` must come from that verified archive.
+Changing the version, asset, size, or digest is a deliberate repository-contract
+change rather than an automatic latest-version upgrade.
+
+Install the verified Firecracker release on tower under the following
+root-owned, versioned prerequisite layout:
+
+```text
+/opt/nartctl/prerequisites/firecracker/
+  releases/v1.15.1/
+  current -> releases/v1.15.1
+/usr/local/bin/firecracker -> /opt/nartctl/prerequisites/firecracker/current/firecracker
+/usr/local/bin/jailer -> /opt/nartctl/prerequisites/firecracker/current/jailer
+```
+
+The version directory contains the complete verified upstream release tree plus
+relative `firecracker` and `jailer` links to the versioned binaries. Publish a
+new version directory before atomically replacing `current`; never edit an
+already published version directory in place. The stable `/usr/local/bin` links
+are created during deliberate machine setup and do not change during a version
+switch.
+
+Tower runs `nartctl-host.service` as the dedicated `nartctl` system user and
+primary group. The account has `/var/lib/nartctl` as its home and mutable state
+directory, `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group.
+Root owns `/etc/nartctl` and grants the `nartctl` group read/traverse access;
+`nartctl` owns `/var/lib/nartctl`. The systemd unit creates `/run/nartctl` through
+`RuntimeDirectory=nartctl`; setup does not maintain that volatile directory by
+hand. Root continues to own all installed executables and version-switch links.
+
+Host and Guest releases are installed as one atomic unit:
+
+```text
+/opt/nartctl/
+  releases/vX.Y.Z/
+    nartctl-host
+    nartctl-guest
+    install-manifest.json
+  current -> releases/vX.Y.Z
+  prerequisites/firecracker/...
+/usr/local/bin/nartctl-host -> /opt/nartctl/current/nartctl-host
+```
+
+`nartctl-host.service` executes `/opt/nartctl/current/nartctl-host serve
+--config /etc/nartctl/host.yaml` as the `nartctl` account. The unit creates
+`/run/nartctl`, and the service listens on `/run/nartctl/host.sock`. After an
+atomic `current` switch and restart, the installer invokes `nartctl-host status
+--json`; the local socket must report the requested release and a compatible
+protocol before the install succeeds. A restart or handshake failure atomically
+restores `current`, restarts the prior service, and reports the attempted
+version. Retain the active release and the immediately preceding successful
+release; prune older application releases only after a successful handshake.
+
+Tower's owner-run installer stages one attempt at
+`/var/tmp/nartctl-installer/incoming`, owned by `nartctower:nartctower` with mode
+`0700`. The fixed root-owned helper `/usr/local/libexec/nartctl-install-host`
+accepts no command-line arguments and reads only that staging directory. The
+only passwordless sudo rule is the literal command:
+
+```text
+nartctower ALL=(root) NOPASSWD: /usr/local/libexec/nartctl-install-host
+```
+
+The helper rejects symlinks, extra entries, malformed manifests, wrong asset
+names/platform metadata, size or digest mismatches, and files above the release
+asset bound. It serializes through a fixed root-owned lock, writes only the
+approved `/opt/nartctl` release paths, controls only `nartctl-host.service`, and
+performs the compatible local status handshake. It accepts no caller-selected
+path, command, service name, or environment-based destination override.
+
 ## 10. Standard tasks
 
 Developers and CI call repository behavior through mise so shell activation is

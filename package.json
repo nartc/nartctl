@@ -8,6 +8,7 @@
 		"biome:fix": "biome check --write .",
 		"build": "pnpm -r --if-present build && node tooling/build-go.mjs",
 		"check:policy": "node tooling/biome/check-policy.mjs",
+		"install:host": "tsx tooling/install-host.ts",
 		"test": "pnpm run test:ts && go test ./...",
 		"test:e2e": "playwright test",
 		"test:ts": "vitest run",

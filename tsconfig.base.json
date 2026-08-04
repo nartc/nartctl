@@ -17,6 +17,7 @@
 		"paths": {
 			"@nartctl/controller-client": ["./packages/controller-client/src/index.ts"],
 			"@nartctl/domain": ["./packages/domain/src/index.ts"],
+			"@nartctl/installer": ["./packages/installer/src/index.ts"],
 			"@nartctl/protocol": ["./packages/protocol/src/index.ts"]
 		},
 		"skipLibCheck": true,

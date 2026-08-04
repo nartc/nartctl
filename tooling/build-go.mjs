@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
@@ -36,22 +36,29 @@ for (const target of [
 	{ command: "nartctl-host", os: "linux", arch: "amd64" },
 	{ command: "nartctl-guest", os: "linux", arch: "arm64" },
 	{ command: "nartctl-guest", os: "linux", arch: "amd64" },
+	{ command: "nartctl-install-host", os: "linux", arch: "amd64", metadata: false },
 ]) {
+	const binaryPath = resolve(binaryRoot, `${target.command}-${target.os}-${target.arch}`);
 	run(
 		"go",
-		[
-			"build",
-			"-trimpath",
-			"-ldflags",
-			ldflags,
-			"-o",
-			resolve(binaryRoot, `${target.command}-${target.os}-${target.arch}`),
-			`./cmd/${target.command}`,
-		],
+		["build", "-trimpath", "-ldflags", ldflags, "-o", binaryPath, `./cmd/${target.command}`],
 		{
 			env: { ...process.env, CGO_ENABLED: "0", GOARCH: target.arch, GOOS: target.os },
 		},
 	);
+	if (target.metadata !== false) {
+		appendFileSync(
+			binaryPath,
+			`\nNARTCTL_METADATA_V1:${JSON.stringify({
+				format: "nartctl-binary-v1",
+				name: target.command,
+				version,
+				commit,
+				os: target.os,
+				arch: target.arch,
+			})}\n`,
+		);
+	}
 }
 
 for (const application of ["controller", "cli"]) {

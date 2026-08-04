@@ -146,6 +146,15 @@ importers:
         specifier: 'catalog:'
         version: 4.0.0-beta.102
 
+  packages/installer:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.0.0-beta.102(effect@4.0.0-beta.102)(ioredis@5.11.1)
+      effect:
+        specifier: 'catalog:'
+        version: 4.0.0-beta.102
+
   packages/protocol:
     dependencies:
       '@nartctl/domain':

@@ -1,0 +1,544 @@
+# Host SSH bootstrap runbook
+
+This runbook establishes owner-administered SSH from M5 to an execution Host over
+Tailscale. It records the verified Tower procedure and provides the same checklist
+for M2.
+
+The resulting contract is:
+
+- the short Tailscale machine name works with ordinary `ssh` and `scp`;
+- M5 selects the Host's actual operating-system account automatically;
+- the SSH server host key is verified out of band before first trust;
+- authentication uses a dedicated Ed25519 key held by the 1Password SSH agent;
+- only the public key and its fingerprint are written to disk;
+- noninteractive `BatchMode` authentication succeeds without a Host password.
+
+Never record a Host password, a 1Password private key, an auth key, or other
+credential in this repository.
+
+When entering a multi-command checkpoint through an interactive SSH session, do
+not run `set -euo pipefail` directly in that interactive shell. In particular,
+`set -u` can terminate a customized prompt that reads an unset variable. If a
+checkpoint needs fail-fast behavior, contain it in a parenthesized subshell so a
+failure returns to the SSH prompt.
+
+## Tower record
+
+| Field | Verified value |
+| --- | --- |
+| M5 SSH alias | `tower` |
+| Tailscale machine name | `tower` |
+| Tailscale FQDN | `tower.tail51915a.ts.net` |
+| Tailscale IPv4 | `100.78.55.86` |
+| Tailscale IPv6 | `fd7a:115c:a1e0::693b:3757` |
+| Tailscale stable node ID | `ntj8rNnjLK11CNTRL` |
+| Tailscale version at enrollment inventory | `1.102.1` |
+| Host operating-system account | `nartctower` |
+| Host operating-system hostname | `nartctowerssh` |
+| Operating system | Fedora Linux 44 Workstation |
+| Architecture | `x86_64` / release architecture `linux_amd64` |
+| Motherboard | ASUS PRIME Z370-A |
+| Firmware | American Megatrends / ASUS BIOS 2801 |
+| Administrative account groups | `nartctower`, `wheel` |
+| `/opt` filesystem | Encrypted Btrfs root filesystem |
+| `/var/lib` filesystem | Same encrypted Btrfs root filesystem as `/opt` |
+| Available filesystem capacity at inventory | 193 GiB |
+| Service manager | systemd 259 |
+| SELinux | Enforcing |
+| Passwordless sudo | No |
+| SSH server host-key fingerprint | `SHA256:CuB6g6doWDAq+uhYuINMeav/sQoNM3s12423YMD5Jvc` |
+| 1Password SSH Key item | `nartctl M5 to tower` |
+| M5 public-key file | `~/.ssh/nartctl-tower.pub` |
+| M5 administration-key fingerprint | `SHA256:M6+Kt+bH5pyaKSfarpffL1LnuHjC0TFq+PBr0t9oc8Y` |
+| SSH transport | Regular OpenSSH over Tailscale |
+
+Tower did not advertise a Tailscale SSH host key during setup. The
+`tailscale ssh tower` command therefore failed strict host-key checking. The
+working transport is the machine's regular OpenSSH server reached through its
+authenticated Tailscale address.
+
+At enrollment inventory, `tailscale status --json --peers=false` reported
+`BackendState=Running`, local node ID `ntj8rNnjLK11CNTRL`, and `Online=true`.
+The stable node ID is the enrollment credential binding; the friendly name,
+operating-system hostname, and Tailscale addresses are recorded diagnostics but
+are not substitutes for that identity.
+
+## M5 Controller enrollment record
+
+| Field | Verified value |
+| --- | --- |
+| Tailscale machine name | `m5` |
+| Tailscale FQDN | `m5.tail51915a.ts.net` |
+| Tailscale IPv4 | `100.74.237.107` |
+| Tailscale IPv6 | `fd7a:115c:a1e0::df3b:ed6f` |
+| Tailscale stable node ID | `nibEFqbuvF11CNTRL` |
+| Tailscale version at enrollment inventory | `1.98.10` |
+| Operating-system hostname | `nartc’s MacBook Pro` |
+| Operating system | macOS |
+
+At enrollment inventory, M5 also reported `BackendState=Running` and
+`Online=true`. Tower's Host configuration pins this stable Controller node ID;
+the Controller's Tower enrollment pins Tower's stable node ID.
+
+## Procedure
+
+Set these shell-independent values before following the procedure for another
+Host:
+
+```text
+<alias>              Short name used with ssh, such as tower or m2
+<tailscale-fqdn>      FQDN from the Tailscale Machines page
+<tailscale-ipv4>      Stable 100.x Tailscale IPv4 address
+<remote-user>         Operating-system login account on the Host
+<host-fingerprint>    SHA-256 fingerprint verified on the Host console
+<key-item-name>       Dedicated 1Password SSH Key item title
+<public-key-file>     Public-only file under ~/.ssh on M5
+<key-fingerprint>     SHA-256 fingerprint of the dedicated administration key
+```
+
+### 1. Prove MagicDNS and port 22 from M5
+
+```sh
+ping -c 1 <alias>
+nc -vz -w 3 <alias> 22
+```
+
+The short name must resolve to the expected Tailscale FQDN and IPv4 address, and
+TCP port 22 must accept a connection.
+
+For Tower, the verified commands were:
+
+```sh
+ping -c 1 tower
+nc -vz -w 3 tower 22
+```
+
+### 2. Capture but do not accept the first SSH host key
+
+From M5:
+
+```sh
+ssh -o ConnectTimeout=10 <alias>
+```
+
+Stop at the authenticity prompt. Do not enter `yes` until the displayed
+fingerprint has been verified from a trusted local console.
+
+### 3. Verify the SSH server key on the physical Host
+
+At the Host's physical or otherwise trusted console:
+
+```sh
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
+```
+
+Require an exact match with the fingerprint displayed on M5. Reconnect from M5
+and enter the full verified fingerprint at the trust prompt.
+
+### 4. Discover the Host login account and operating system
+
+The Tailscale machine name, operating-system hostname, and operating-system user
+are independent values. A prompt like `user@hostname` identifies the last two.
+
+Connect once with the explicit operating-system account:
+
+```sh
+ssh <remote-user>@<alias>
+```
+
+Then record:
+
+```sh
+whoami
+hostname
+cat /etc/os-release
+```
+
+Tower's initial `ssh tower` attempted the M5 account name `nartc` and failed.
+The successful explicit connection was `ssh nartctower@tower`.
+
+### 5. Configure the stable M5 SSH alias
+
+Create `~/.ssh` if necessary, then protect the directory and configuration:
+
+```sh
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+nano ~/.ssh/config
+chmod 600 ~/.ssh/config
+```
+
+Add a Host block. Tower uses:
+
+```sshconfig
+Host tower
+    HostName tower.tail51915a.ts.net
+    User nartctower
+```
+
+At this checkpoint, `ssh tower` must select the correct remote account, even if
+it still asks for the Host password.
+
+### 6. Confirm that OpenSSH uses the 1Password agent
+
+On macOS, the effective configuration must point at the 1Password socket:
+
+```sh
+ssh -G <alias> | grep -E '^(hostname|user|identityagent|identitiesonly) '
+```
+
+The expected agent path is:
+
+```text
+~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock
+```
+
+List the identities exposed by that specific agent:
+
+```sh
+SSH_AUTH_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" ssh-add -l -E sha256
+```
+
+An empty result from an unqualified `ssh-add -l` does not prove the 1Password
+agent is unavailable; that command may be inspecting a different default socket.
+
+### 7. Create a dedicated Host administration key in 1Password
+
+In the 1Password Mac app:
+
+1. Open a Personal or Private vault.
+2. Create a new **SSH Key** item.
+3. Give it the planned `<key-item-name>`.
+4. Select **Add Private Key**, then **Generate New Key**.
+5. Choose Ed25519 and save the item.
+
+Run the socket-specific `ssh-add -l -E sha256` command again and record the new
+public fingerprint. The private key remains inside 1Password.
+
+### 8. Save and verify only the public key on M5
+
+Copy the **Public Key** field from the 1Password item. Do not copy the private
+key. Save and inspect the public key:
+
+```sh
+pbpaste > <public-key-file>
+chmod 644 <public-key-file>
+ssh-keygen -lf <public-key-file> -E sha256
+```
+
+Require an exact match with `<key-fingerprint>`.
+
+For Tower:
+
+```sh
+pbpaste > ~/.ssh/nartctl-tower.pub
+chmod 644 ~/.ssh/nartctl-tower.pub
+ssh-keygen -lf ~/.ssh/nartctl-tower.pub -E sha256
+```
+
+### 9. Pin the Host alias to the dedicated public key
+
+Add `IdentityFile` and `IdentitiesOnly` to the Host block. OpenSSH uses the
+public key to select the matching private key from the 1Password agent.
+
+Tower's complete block is:
+
+```sshconfig
+Host tower
+    HostName tower.tail51915a.ts.net
+    User nartctower
+    IdentityFile ~/.ssh/nartctl-tower.pub
+    IdentitiesOnly yes
+```
+
+Keep the existing global or Host-specific `IdentityAgent` configuration that
+points OpenSSH at 1Password.
+
+### 10. Authorize the public key on the Host
+
+Because a 1Password-managed key has no local private-key file, use
+`ssh-copy-id`'s public-key-only mode:
+
+```sh
+ssh-copy-id -f -i <public-key-file> <alias>
+```
+
+Enter the Host account password for this one-time authorization. For Tower:
+
+```sh
+ssh-copy-id -f -i ~/.ssh/nartctl-tower.pub tower
+```
+
+Without `-f`, macOS `ssh-copy-id` strips the `.pub` suffix, looks for a local
+private key, and fails. That missing private-key file is expected when the key is
+managed by 1Password.
+
+### 11. Prove key-only, noninteractive authentication
+
+```sh
+ssh -o BatchMode=yes <alias> \
+  'whoami; hostname; ssh-keygen -lf ~/.ssh/authorized_keys -E sha256'
+```
+
+Approve the 1Password request if prompted. The command must not ask for the Host
+password. Require the expected remote account, hostname, and administration-key
+fingerprint.
+
+Tower passed with:
+
+```text
+nartctower
+nartctowerssh
+256 SHA256:M6+Kt+bH5pyaKSfarpffL1LnuHjC0TFq+PBr0t9oc8Y no comment (ED25519)
+```
+
+## M2 checklist
+
+Repeat the procedure with distinct values and a distinct 1Password SSH key:
+
+- [ ] Confirm the M2 Tailscale machine name, FQDN, and IPv4 address.
+- [ ] Prove short-name MagicDNS and port 22 from M5.
+- [ ] Enable macOS **Remote Login** on M2 if port 22 is not listening.
+- [ ] Capture the first SSH host-key prompt without accepting it.
+- [ ] Verify M2's Ed25519 host-key fingerprint at its physical console.
+- [ ] Record the macOS login account and operating-system hostname.
+- [ ] Add the `Host m2` alias to M5's SSH configuration.
+- [ ] Create a dedicated `nartctl M5 to m2` Ed25519 key in 1Password.
+- [ ] Save only its public key as `~/.ssh/nartctl-m2.pub`.
+- [ ] Pin the M2 Host block with `IdentityFile` and `IdentitiesOnly yes`.
+- [ ] Install the public key with `ssh-copy-id -f`.
+- [ ] Prove `ssh -o BatchMode=yes m2 ...` without a Host password.
+
+Do not assume M2's macOS account name matches its Tailscale machine name or its
+operating-system hostname.
+
+## Post-SSH Host inventory
+
+After key-only SSH passes, collect the values required to define the release
+installer's production filesystem and service contract.
+
+For a systemd Linux Host:
+
+```sh
+uname -m
+id
+findmnt -T /opt
+findmnt -T /var/lib
+df -h /opt /var/lib
+systemctl --version | head -n 1
+getenforce
+sudo -n true
+echo "passwordless_sudo=$?"
+```
+
+`sudo -n true` makes no changes. It only reports whether the SSH account can
+currently perform a privileged action without an interactive password.
+
+Record the final production decisions after inventory:
+
+```yaml
+sshTarget:
+stagingDirectory:
+hostBinaryPath:
+guestBinaryPath:
+hostOwner:
+hostGroup:
+serviceIdentifier:
+handshakeCommand:
+handshakeExpectedOutput:
+rollbackRetentionCount:
+```
+
+### Tower inventory result
+
+Tower's inventory established:
+
+- the release platform is Linux AMD64;
+- `/opt` and `/var/lib` resolve to the same encrypted Btrfs root filesystem, so
+  a deliberately chosen same-filesystem layout can support atomic rename;
+- systemd is the service manager;
+- SELinux is enforcing and its path labels must be preserved or deliberately
+  configured;
+- `nartctower` is a member of `wheel`, but remote noninteractive sudo is not
+  currently available;
+- the installer therefore needs a narrow, preconfigured privileged activation
+  boundary rather than unrestricted passwordless sudo.
+
+The follow-up runtime inventory established:
+
+- SELinux maps `/opt/nartctl` to `usr_t` and `/var/lib/nartctl` to `var_lib_t`;
+- no `nartctl` operating-system user or group exists yet;
+- the `kvm` group exists and currently contains only `qemu`;
+- `/dev/kvm` is absent;
+- Firecracker is not installed;
+- no nartctl systemd unit exists yet.
+
+The missing `/dev/kvm` device and Firecracker executable are Phase 1 blockers.
+Diagnose KVM before creating the service account or installing Firecracker so
+the required device ownership and group membership come from observed Host
+state.
+
+KVM diagnosis found:
+
+- CPU: Intel Core i5-9400F;
+- `systemd-detect-virt`: `none`, confirming Tower is a physical Host;
+- the CPU exposes neither the Intel `vmx` nor AMD `svm` virtualization flag;
+- no KVM kernel module is loaded;
+- Fedora's `kernel-core` and `qemu-kvm` packages are installed.
+
+The Intel CPU supports hardware virtualization, but firmware is not exposing it
+to Fedora. Enable Intel Virtualization Technology (VT-x) in Tower's firmware
+before continuing. Do not attempt to install or configure Firecracker until
+`vmx`, the KVM modules, and `/dev/kvm` are present after reboot.
+
+For the ASUS PRIME Z370-A, enter Advanced Mode with **F7**, then navigate to
+**Advanced → CPU Configuration → Intel Virtualization Technology**, set it to
+**Enabled**, and use **F10** to save and reset. This step requires a deliberate
+Tower reboot and physical access. VT-d is not required merely to expose KVM for
+Firecracker and should not be changed as part of this step.
+
+After enabling VT-x and rebooting, Tower passed the KVM gate:
+
+```text
+vmx
+kvm_intel loaded
+kvm loaded
+/dev/kvm present with SELinux type kvm_device_t
+```
+
+The missing-KVM blocker is resolved.
+
+Phase 1 pins the following Firecracker prerequisite:
+
+| Field | Pinned value |
+| --- | --- |
+| Version | `v1.15.1` |
+| Architecture | `x86_64` |
+| Release asset | `firecracker-v1.15.1-x86_64.tgz` |
+| Size | `7622285` bytes |
+| SHA-256 | `d4a32ab2322d887ca1bc4a4e7afa9cc35393e6362dfc2b3becb389d362e4275a` |
+
+Download into an unprivileged temporary directory, verify the exact byte count
+and digest before extraction, and inspect the archive contents before copying
+either `firecracker` or `jailer` into a root-owned location. A different release
+requires an explicit repository-contract update.
+
+Tower's initial download passed the pinned outer checks: the archive was exactly
+`7622285` bytes, its SHA-256 matched, and its listing contained one relative
+`release-v1.15.1-x86_64/` tree with the expected `firecracker` and `jailer`
+binaries. After extraction, verify every file against that tree's `SHA256SUMS`
+manifest and confirm both binaries report `v1.15.1` before any privileged copy.
+
+The extracted tree passed every entry in `SHA256SUMS`. The Firecracker and
+Jailer executables were both static PIE x86-64 ELF binaries and reported
+`Firecracker v1.15.1` and `Jailer v1.15.1`, respectively. The verified staging
+tree was `/tmp/tmp.GEWun3DSae/release-v1.15.1-x86_64`; treat this temporary path
+as disposable after the root-owned installation is verified.
+
+The approved root-owned production layout is:
+
+```text
+/opt/nartctl/prerequisites/firecracker/
+  releases/v1.15.1/       # complete verified upstream release tree
+  current -> releases/v1.15.1
+/usr/local/bin/firecracker -> /opt/nartctl/prerequisites/firecracker/current/firecracker
+/usr/local/bin/jailer -> /opt/nartctl/prerequisites/firecracker/current/jailer
+```
+
+Each version directory also contains relative `firecracker` and `jailer`
+symlinks to its versioned executables. Install a new root-owned version directory
+without modifying an existing one, then atomically replace `current`. Keep the
+stable `/usr/local/bin` links pointed at `current`.
+
+The pre-install destination check found all four targets absent. `/opt` and
+`/usr/local/bin` reside on the same encrypted Btrfs root filesystem. SELinux's
+expected types are `usr_t` for the Firecracker tree under `/opt` and `bin_t` for
+the two stable links under `/usr/local/bin`.
+
+The root-owned installation completed successfully. Both stable commands resolve
+through `current` to the pinned executables, and both still report `v1.15.1`.
+Running `restorecon -F` after publishing the symlinks normalized their complete
+SELinux contexts to `system_u:object_r:usr_t:s0` for `current` and
+`system_u:object_r:bin_t:s0` for the two `/usr/local/bin` links.
+
+An unprivileged smoke test then confirmed read/write access to `/dev/kvm`,
+started the installed Firecracker API on a unique Unix socket, and received
+`{"firecracker_version":"1.15.1"}` with HTTP 200. Firecracker terminated after
+the bounded test, and a process check confirmed that no Firecracker process was
+left running. This proves the installed binary and API prerequisite path; the
+Phase 1 live-platform gate still requires booting the pinned guest kernel and
+root filesystem under the eventual Host service identity.
+
+The approved Tower service identity is the `nartctl` system user and primary
+group, with `/var/lib/nartctl` as its home/state directory,
+`/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group. Root owns
+`/etc/nartctl` with group read/traverse access for `nartctl`; `nartctl` owns its
+state directory. The eventual `nartctl-host.service` creates `/run/nartctl` with
+systemd's `RuntimeDirectory=nartctl` directive rather than relying on a manually
+preserved volatile directory.
+
+Tower now has that identity as UID `967` and GID `964`; those numeric values are
+observed machine-local allocations, not portable configuration. The `kvm` group
+contains `nartctl`, both `/etc/nartctl` and `/var/lib/nartctl` have canonical
+SELinux labels and mode `0750`, and the service account proved read/write access
+to `/dev/kvm` before successfully executing Firecracker `v1.15.1`.
+
+The approved application layout publishes the matched Host binary, Guest
+binary, and install manifest together under `/opt/nartctl/releases/vX.Y.Z/`,
+then atomically points `/opt/nartctl/current` at that version. The stable local
+diagnostic path is `/usr/local/bin/nartctl-host`, linked through `current`.
+Retain the active version and the immediately preceding successful version.
+
+`nartctl-host.service` runs `/opt/nartctl/current/nartctl-host serve --config
+/etc/nartctl/host.yaml` as `nartctl`. systemd creates `/run/nartctl`; the service
+listens on `/run/nartctl/host.sock`, and `nartctl-host status --json` performs
+the local compatible-version handshake. Restart or handshake failure restores
+the prior `current` link and restarts the prior release. The unit may be
+installed and validated while disabled, but do not enable or start it until a
+verified Host release and `/etc/nartctl/host.yaml` are present.
+
+The approved noninteractive installation boundary uses the fixed staging path
+`/var/tmp/nartctl-installer/incoming`, owned by `nartctower:nartctower` with mode
+`0700`. The root-owned executable `/usr/local/libexec/nartctl-install-host`
+accepts no arguments and is the only command granted to `nartctower` through a
+passwordless rule in `/etc/sudoers.d/nartctl-installer`. The helper validates
+the fixed staging contents, writes only the approved application release paths,
+controls only `nartctl-host.service`, performs the local handshake and rollback,
+and accepts no caller-selected command, path, service, or environment override.
+
+Tower's bootstrap installation completed with these exact files:
+
+| Destination | Owner and mode | SHA-256 |
+| --- | --- | --- |
+| `/usr/local/libexec/nartctl-install-host` | `root:root`, `0755` | `c98b99fe7eef3b40c5ccdd1c813e280425950c9867558def30f1573a8a0e8043` |
+| `/etc/systemd/system/nartctl-host.service` | `root:root`, `0644` | `00b821a26c95b184e64a69d435167f48c8f7e012bc2fcb20e79eb1dd40a7634b` |
+| `/etc/sudoers.d/nartctl-installer` | `root:root`, `0440` | `a8b4ed83d34bac5b92f1cd01cbc9e0c0a08e81238cad743ebebf002b9864aa1d` |
+
+`visudo` parsed the installed rule successfully. After `daemon-reload`, systemd
+reported the unit as loaded, disabled, and inactive. The executable, unit, and
+sudoers rule have the expected `usr_t`, `systemd_unit_file_t`, and `etc_t`
+SELinux types. Fedora has no default pathname label for the custom
+`/var/tmp/nartctl-installer` child, so `restorecon` emitted a warning and
+preserved `user_tmp_t` on that root-owned `0755` parent and its
+administrator-owned `0700` incoming directory.
+
+After invalidating the ordinary sudo timestamp, the literal approved helper ran
+without a password and rejected the empty staging directory with the expected
+missing `install-manifest.json` error. An unrelated `sudo -n /usr/bin/true`
+still failed with `a password is required`. Both commands exited `1` for these
+different expected reasons, proving that the `NOPASSWD` grant is limited to the
+fixed helper rather than the administrator account generally.
+
+This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
+Fedora with SELinux enforcing. Some underlying conventions also exist on other
+Linux distributions, but they are not currently a tested or promised Host
+target. M2 is a separate Darwin ARM64 Host path using launchd and vfkit; it
+reuses the verified-release and SSH administration concepts, not Tower's Linux
+binary, systemd unit, KVM setup, or SELinux procedure.
+
+## References
+
+- [Tailscale MagicDNS](https://tailscale.com/docs/features/magicdns)
+- [SSH over Tailscale](https://tailscale.com/docs/reference/ssh-over-tailscale)
+- [1Password SSH agent](https://www.1password.dev/ssh/agent)
+- [1Password SSH agent advanced configuration](https://www.1password.dev/ssh/agent/advanced)
