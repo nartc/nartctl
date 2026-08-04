@@ -29,6 +29,14 @@ jobs:
         run: |
           echo "Releases must be dispatched from main" >&2
           exit 1
+      - name: Require the scoped release credential
+        env:
+          NARTCTL_RELEASE_TOKEN: ${{ secrets.NARTCTL_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$NARTCTL_RELEASE_TOKEN" ]; then
+            echo "NARTCTL_RELEASE_TOKEN is required" >&2
+            exit 1
+          fi
       - name: Check out selected main commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -106,7 +114,7 @@ jobs:
           fi
       - name: Publish immutable release with generated notes
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.NARTCTL_RELEASE_TOKEN }}
           NARTCTL_COMMIT: ${{ steps.plan.outputs.commit }}
           NARTCTL_RELEASE_ROOT: ${{ github.workspace }}/dist/release
           NARTCTL_RELEASE_NOTES: ${{ steps.plan.outputs.notes_path }}

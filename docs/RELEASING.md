@@ -5,6 +5,21 @@ commits and pushes to `main` run CI but do not publish. A release is a separate,
 deliberate action which turns one verified `main` commit into an immutable Git
 tag and GitHub Release.
 
+## Release credential
+
+The repository must define the Actions secret `NARTCTL_RELEASE_TOKEN`. Its value
+is a fine-grained personal access token with:
+
+- access limited to the `nartc/nartctl` repository;
+- **Contents: Read and write**;
+- **Workflows: Read and write**.
+
+The workflow uses GitHub's built-in token for draft discovery and asset
+recovery. It exposes `NARTCTL_RELEASE_TOKEN` only to an initial presence check
+and the final publisher. The Workflows permission is required when recovering a
+draft whose source predates the current release workflow, because publishing
+that draft creates its immutable tag at the earlier commit.
+
 ## Start a release
 
 1. Push the intended changes to `main` and let normal CI pass.
