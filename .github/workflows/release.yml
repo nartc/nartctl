@@ -40,30 +40,75 @@ jobs:
           install: false
       - name: Bootstrap
         run: mise install
-      - name: Plan version and release notes
+      - name: Plan candidate version
+        id: candidate
+        env:
+          RELEASE_BUMP: ${{ inputs.bump }}
+        run: node tooling/release/plan.mjs
+      - name: Preserve the corrected publisher
+        run: cp tooling/release/publish.mjs "$RUNNER_TEMP/nartctl-publish.mjs"
+      - name: Select a fresh or recoverable release source
+        id: source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NARTCTL_COMMIT: ${{ steps.candidate.outputs.commit }}
+          NARTCTL_VERSION: ${{ steps.candidate.outputs.version }}
+        run: node tooling/release/prepare.mjs
+      - name: Check out the exact release source
+        env:
+          NARTCTL_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          git cat-file -e "${NARTCTL_SOURCE_COMMIT}^{commit}"
+          git merge-base --is-ancestor "$NARTCTL_SOURCE_COMMIT" HEAD
+          git checkout --detach "$NARTCTL_SOURCE_COMMIT"
+      - name: Bootstrap recovered source
+        if: steps.source.outputs.resuming == 'true'
+        run: mise run bootstrap
+      - name: Plan exact version and release notes
         id: plan
         env:
           RELEASE_BUMP: ${{ inputs.bump }}
         run: node tooling/release/plan.mjs
+      - name: Require the release version to remain unchanged
+        env:
+          NARTCTL_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
+          NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
+        run: test "$NARTCTL_VERSION" = "$NARTCTL_CANDIDATE_VERSION"
       - name: Verify source
         run: |
           mise run check
           mise run test:e2e
       - name: Build exact asset matrix
+        if: steps.source.outputs.resuming != 'true'
         env:
           NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          mise run release:build
-          mise run release:verify
-      - name: Require selected commit to remain main
+        run: mise run release:build
+      - name: Verify exact asset matrix
+        env:
+          NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
+        run: mise run release:verify
+      - name: Require selected main and release commits to remain valid
+        env:
+          NARTCTL_CANDIDATE_COMMIT: ${{ steps.candidate.outputs.commit }}
+          NARTCTL_RELEASE_COMMIT: ${{ steps.plan.outputs.commit }}
+          NARTCTL_RESUMING: ${{ steps.source.outputs.resuming }}
+          NARTCTL_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           git fetch --no-tags origin main
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$NARTCTL_CANDIDATE_COMMIT" = "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$NARTCTL_RELEASE_COMMIT"
+          test "$NARTCTL_SOURCE_COMMIT" = "$NARTCTL_RELEASE_COMMIT"
+          if [ "$NARTCTL_RESUMING" = "true" ]; then
+            git merge-base --is-ancestor "$NARTCTL_RELEASE_COMMIT" "$GITHUB_SHA"
+          else
+            test "$NARTCTL_RELEASE_COMMIT" = "$GITHUB_SHA"
+          fi
       - name: Publish immutable release with generated notes
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NARTCTL_COMMIT: ${{ steps.plan.outputs.commit }}
+          NARTCTL_RELEASE_ROOT: ${{ github.workspace }}/dist/release
           NARTCTL_RELEASE_NOTES: ${{ steps.plan.outputs.notes_path }}
           NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
-        run: node tooling/release/publish.mjs
+        run: node "$RUNNER_TEMP/nartctl-publish.mjs"

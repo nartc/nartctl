@@ -26,27 +26,42 @@ The workflow:
 1. captures the exact `main` commit selected by the dispatch;
 2. finds the highest reachable stable `vX.Y.Z` tag and calculates the requested
    next version;
-3. rejects an empty release, malformed history, dirty checkout, or version which
+3. detects a complete draft for that version and, when present, downloads its
+   assets with authenticated size and SHA-256 verification before selecting the
+   draft's exact source commit;
+4. rejects an empty release, malformed history, dirty checkout, or version which
    already has a local tag;
-4. generates bounded Markdown release notes from every commit since the prior
+5. generates bounded Markdown release notes from every commit since the prior
    release;
-5. reruns `mise run check` and `mise run test:e2e`;
-6. builds and verifies the complete release asset matrix with the calculated
-   version and selected commit embedded in binary metadata;
-7. confirms that the selected commit is still the tip of remote `main`;
-8. rejects an existing remote tag or release with the calculated version;
-9. creates a draft release targeting the exact commit, uploads every verified
-   asset, confirms the new tag resolves directly to that commit, and only then
-   publishes the release.
+6. reruns `mise run check` and `mise run test:e2e` on the exact release source;
+7. builds a fresh asset matrix or verifies the recovered matrix, including the
+   calculated version and selected commit embedded in binary metadata;
+8. confirms that the workflow commit is still the tip of remote `main` and that
+   a recovered source is its ancestor;
+9. rejects an existing published release or an unrelated tag with the calculated
+   version;
+10. creates a draft release targeting the exact commit and uploads every verified
+    asset;
+11. creates a lightweight tag directly at that commit, reads the tag back, and
+    only then publishes the release.
 
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.
 
 If `main` advances while a release is building, the workflow stops before
 publication. Dispatch it again so the human selection, notes, assets, and tag
-all describe the current exact commit. If publication fails after GitHub has
-created a draft release, inspect that draft and tag before retrying; do not
-delete or replace release state blindly.
+all describe the current exact commit.
+
+If publication fails after GitHub has created a draft release, rerun the same
+release increment from `main`. The workflow recognizes only a complete draft
+with the calculated version, downloads every asset, and verifies the remote
+size and SHA-256 digest before checking out the draft's source commit. It then
+regenerates the release notes and verifies the downloaded binaries against that
+source. The publisher resumes only when the draft's version, target commit,
+release notes, asset names, byte sizes, and SHA-256 digests all match. It accepts
+an existing tag only when that tag points directly to the same commit. Any
+mismatch stops the release without deleting, replacing, or retagging GitHub
+state.
 
 ## Release notes
 

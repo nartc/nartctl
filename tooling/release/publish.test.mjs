@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,16 @@ import { describe, expect, it } from "vitest";
 import { publishRelease } from "./publish.mjs";
 
 const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const otherCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const tag = "v0.2.0";
+const notes = "## What's changed\n\n- add readiness\n";
+const assetNames = [
+	`nartctl-controller_${tag}_darwin_arm64.tar.gz`,
+	`nartctl-guest_${tag}_linux_amd64`,
+	`nartctl-guest_${tag}_linux_arm64`,
+	`nartctl-host_${tag}_darwin_arm64`,
+	`nartctl-host_${tag}_linux_amd64`,
+];
 
 const jsonResponse = (body, status = 200) =>
 	new Response(JSON.stringify(body), {
@@ -15,84 +25,106 @@ const jsonResponse = (body, status = 200) =>
 		status,
 	});
 
+const tagResponse = (sha = commit) => ({
+	object: { sha, type: "commit" },
+	ref: `refs/tags/${tag}`,
+});
+
+const draftRelease = (assets, overrides = {}) => ({
+	assets,
+	body: notes,
+	draft: true,
+	id: 42,
+	name: tag,
+	tag_name: tag,
+	target_commitish: commit,
+	upload_url: "https://uploads.example/releases/42/assets{?name,label}",
+	...overrides,
+});
+
 const withReleaseFiles = async (run) => {
 	const root = mkdtempSync(join(tmpdir(), "nartctl-release-publish-"));
 	const releaseRoot = join(root, "release");
 	const notesPath = join(root, "release-notes.md");
 	mkdirSync(releaseRoot);
-	for (const asset of [
-		`nartctl-controller_${tag}_darwin_arm64.tar.gz`,
-		`nartctl-guest_${tag}_linux_amd64`,
-		`nartctl-guest_${tag}_linux_arm64`,
-		`nartctl-host_${tag}_darwin_arm64`,
-		`nartctl-host_${tag}_linux_amd64`,
-	]) {
-		writeFileSync(join(releaseRoot, asset), `verified-${asset}`);
+	const assets = new Map();
+	for (const [index, name] of assetNames.entries()) {
+		const body = Buffer.from(`verified-${name}`);
+		writeFileSync(join(releaseRoot, name), body);
+		assets.set(name, {
+			digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+			id: index + 1,
+			name,
+			size: body.byteLength,
+			state: "uploaded",
+		});
 	}
-	writeFileSync(notesPath, "## What's changed\n\n- add readiness\n");
+	writeFileSync(notesPath, notes);
 	try {
-		await run({ notesPath, releaseRoot });
+		await run({ assets, notesPath, releaseRoot });
 	} finally {
 		rmSync(root, { force: true, recursive: true });
 	}
 };
 
+const queuedRequest =
+	(responses, calls) =>
+	async (url, init = {}) => {
+		calls.push({ init, url });
+		const response = responses.shift();
+		if (response === undefined) {
+			throw new Error(`unexpected request to ${url}`);
+		}
+		return response;
+	};
+
+const publish = ({ notesPath, releaseRoot, request }) =>
+	publishRelease({
+		apiRoot: "https://api.example/repos/nartc/nartctl",
+		commit,
+		notesPath,
+		releaseRoot,
+		repository: "nartc/nartctl",
+		request,
+		tag,
+		token: "workflow-token",
+	});
+
 describe("release publication", () => {
-	it("publishes notes and verified assets only after exact tag resolution", async () => {
-		await withReleaseFiles(async ({ notesPath, releaseRoot }) => {
+	it("creates and verifies the exact tag before publishing a new release", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
 			const calls = [];
 			const responses = [
+				jsonResponse([]),
 				new Response(null, { status: 404 }),
-				new Response(null, { status: 404 }),
-				jsonResponse(
-					{
-						draft: true,
-						id: 42,
-						tag_name: tag,
-						upload_url: "https://uploads.example/releases/42/assets{?name,label}",
-					},
-					201,
-				),
-				jsonResponse({}, 201),
-				jsonResponse({}, 201),
-				jsonResponse({}, 201),
-				jsonResponse({}, 201),
-				jsonResponse({}, 201),
-				jsonResponse({ object: { sha: commit, type: "commit" } }),
-				jsonResponse({ draft: false }),
+				jsonResponse(draftRelease([]), 201),
+				...assetNames.map((name) => jsonResponse(assets.get(name), 201)),
+				jsonResponse(tagResponse(), 201),
+				jsonResponse(tagResponse()),
+				jsonResponse({ draft: false, tag_name: tag }),
 			];
-			const request = async (url, init = {}) => {
-				calls.push({ init, url });
-				const response = responses.shift();
-				if (response === undefined) {
-					throw new Error("unexpected request");
-				}
-				return response;
-			};
 
-			await publishRelease({
-				apiRoot: "https://api.example/repos/nartc/nartctl",
-				commit,
+			await publish({
 				notesPath,
 				releaseRoot,
-				repository: "nartc/nartctl",
-				request,
-				tag,
-				token: "workflow-token",
+				request: queuedRequest(responses, calls),
 			});
 
-			expect(calls).toHaveLength(10);
-			const createBody = JSON.parse(calls[2].init.body);
-			expect(createBody).toMatchObject({
-				body: "## What's changed\n\n- add readiness\n",
+			expect(calls).toHaveLength(11);
+			expect(JSON.parse(calls[2].init.body)).toMatchObject({
+				body: notes,
 				draft: true,
 				tag_name: tag,
 				target_commitish: commit,
 			});
-			expect(calls[3].url).toContain(
-				`?name=${encodeURIComponent(`nartctl-controller_${tag}_darwin_arm64.tar.gz`)}`,
-			);
-			expect(calls[9].init).toMatchObject({
+			expect(calls[8]).toMatchObject({
+				init: {
+					body: JSON.stringify({ ref: `refs/tags/${tag}`, sha: commit }),
+					method: "POST",
+				},
+				url: "https://api.example/repos/nartc/nartctl/git/refs",
+			});
+			expect(calls[10].init).toMatchObject({
 				body: JSON.stringify({ draft: false }),
 				method: "PATCH",
 			});
@@ -100,21 +132,128 @@ describe("release publication", () => {
 		});
 	});
 
-	it("refuses to take over an existing version tag", async () => {
-		await withReleaseFiles(async ({ notesPath, releaseRoot }) => {
-			const responses = [new Response(null, { status: 404 }), jsonResponse({ ref: tag })];
+	it("resumes an exact draft without uploading its verified assets again", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const calls = [];
+			const responses = [
+				jsonResponse([draftRelease([...assets.values()])]),
+				new Response(null, { status: 404 }),
+				jsonResponse(tagResponse(), 201),
+				jsonResponse(tagResponse()),
+				jsonResponse({ draft: false, tag_name: tag }),
+			];
+
+			await publish({
+				notesPath,
+				releaseRoot,
+				request: queuedRequest(responses, calls),
+			});
+
+			expect(calls).toHaveLength(5);
+			expect(calls.every(({ url }) => !url.startsWith("https://uploads.example"))).toBe(true);
+			expect(calls[2].url).toBe("https://api.example/repos/nartc/nartctl/git/refs");
+		});
+	});
+
+	it("publishes an exact draft whose tag was already created by an interrupted attempt", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const calls = [];
+			const responses = [
+				jsonResponse([draftRelease([...assets.values()])]),
+				jsonResponse(tagResponse()),
+				jsonResponse(tagResponse()),
+				jsonResponse({ draft: false, tag_name: tag }),
+			];
+
+			await publish({
+				notesPath,
+				releaseRoot,
+				request: queuedRequest(responses, calls),
+			});
+
+			expect(calls).toHaveLength(4);
+			expect(calls.every(({ init }) => init.method !== "POST")).toBe(true);
+		});
+	});
+
+	it.each([
+		["commit", { target_commitish: otherCommit }],
+		["notes", { body: "different notes" }],
+	])("refuses a draft with mismatched %s", async (_label, overrides) => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
 			await expect(
-				publishRelease({
-					apiRoot: "https://api.example/repos/nartc/nartctl",
-					commit,
+				publish({
 					notesPath,
 					releaseRoot,
-					repository: "nartc/nartctl",
-					request: async () => responses.shift(),
-					tag,
-					token: "workflow-token",
+					request: async () =>
+						jsonResponse([draftRelease([...assets.values()], overrides)]),
 				}),
-			).rejects.toThrow(`Tag ${tag} already exists`);
+			).rejects.toThrow(`Refusing to use draft release ${tag}`);
+		});
+	});
+
+	it("refuses an unexpected draft asset", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const responses = [
+				jsonResponse([
+					draftRelease([...assets.values(), { name: "unexpected", state: "uploaded" }]),
+				]),
+				new Response(null, { status: 404 }),
+			];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow(`Refusing unexpected release asset unexpected for ${tag}`);
+		});
+	});
+
+	it("refuses a draft asset whose digest does not match the local build", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const mismatchedAssets = [...assets.values()];
+			mismatchedAssets[0] = { ...mismatchedAssets[0], digest: `sha256:${"0".repeat(64)}` };
+			const responses = [
+				jsonResponse([draftRelease(mismatchedAssets)]),
+				new Response(null, { status: 404 }),
+			];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow("Refusing to use unverified release asset");
+		});
+	});
+
+	it("refuses an existing tag without a matching draft", async () => {
+		await withReleaseFiles(async ({ notesPath, releaseRoot }) => {
+			const responses = [jsonResponse([]), jsonResponse(tagResponse())];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow(`Refusing existing tag ${tag} without a matching draft release`);
+		});
+	});
+
+	it("refuses a matching draft whose existing tag points elsewhere", async () => {
+		await withReleaseFiles(async ({ assets, notesPath, releaseRoot }) => {
+			const responses = [
+				jsonResponse([draftRelease([...assets.values()])]),
+				jsonResponse(tagResponse(otherCommit)),
+			];
+			await expect(
+				publish({
+					notesPath,
+					releaseRoot,
+					request: async () => responses.shift(),
+				}),
+			).rejects.toThrow(`Tag ${tag} does not resolve directly to ${commit}`);
 		});
 	});
 });

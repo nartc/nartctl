@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,6 +14,46 @@ const expectedReleaseAssets = (tag) =>
 		`nartctl-host_${tag}_darwin_arm64`,
 		`nartctl-host_${tag}_linux_amd64`,
 	].sort();
+
+const assertDraftRelease = ({ commit, releaseData, releaseNotes, tag }) => {
+	if (
+		typeof releaseData?.id !== "number" ||
+		typeof releaseData.upload_url !== "string" ||
+		!Array.isArray(releaseData.assets)
+	) {
+		throw new Error("GitHub returned an invalid draft release response");
+	}
+	if (
+		releaseData.tag_name !== tag ||
+		releaseData.name !== tag ||
+		releaseData.draft !== true ||
+		releaseData.target_commitish !== commit ||
+		releaseData.body !== releaseNotes
+	) {
+		throw new Error(`Refusing to use draft release ${tag} with unexpected content or state`);
+	}
+};
+
+const assertReleaseAsset = ({ asset, expected, tag }) => {
+	if (
+		asset?.name !== expected.name ||
+		asset.state !== "uploaded" ||
+		asset.size !== expected.body.byteLength ||
+		asset.digest !== expected.digest
+	) {
+		throw new Error(`Refusing to use unverified release asset ${expected.name} for ${tag}`);
+	}
+};
+
+const assertTag = ({ commit, tag, tagData }) => {
+	if (
+		tagData?.ref !== `refs/tags/${tag}` ||
+		tagData?.object?.type !== "commit" ||
+		tagData.object.sha !== commit
+	) {
+		throw new Error(`Tag ${tag} does not resolve directly to ${commit}`);
+	}
+};
 
 export const publishRelease = async ({
 	apiRoot,
@@ -43,14 +84,21 @@ export const publishRelease = async ({
 	if (JSON.stringify(releaseAssets) !== JSON.stringify(expectedAssets)) {
 		throw new Error("Refusing to publish an incomplete or unexpected release asset matrix");
 	}
-	const assetBodies = new Map(
+	const assetMetadata = new Map(
 		await Promise.all(
 			releaseAssets.map(async (name) => {
 				const body = await readFile(resolve(releaseRoot, name));
 				if (body.byteLength === 0) {
 					throw new Error(`Refusing to publish empty release asset ${name}`);
 				}
-				return [name, body];
+				return [
+					name,
+					{
+						body,
+						digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+						name,
+					},
+				];
 			}),
 		),
 	);
@@ -61,55 +109,87 @@ export const publishRelease = async ({
 		"X-GitHub-Api-Version": apiVersion,
 	};
 	const selectedApiRoot = apiRoot ?? `https://api.github.com/repos/${repository}`;
-	const existing = await request(`${selectedApiRoot}/releases/tags/${encodeURIComponent(tag)}`, {
-		headers,
-	});
-	if (existing.status !== 404) {
-		throw new Error(
-			`Release ${tag} already exists or cannot be checked (HTTP ${existing.status})`,
-		);
+	const releasesResponse = await request(`${selectedApiRoot}/releases?per_page=100`, { headers });
+	if (!releasesResponse.ok) {
+		throw new Error(`Reading releases failed with HTTP ${releasesResponse.status}`);
 	}
-	const existingTag = await request(
+	const releases = await releasesResponse.json();
+	if (!Array.isArray(releases)) {
+		throw new Error("GitHub returned an invalid releases response");
+	}
+	const matchingReleases = releases.filter((release) => release?.tag_name === tag);
+	if (matchingReleases.length > 1) {
+		throw new Error(`Refusing ambiguous release state for ${tag}`);
+	}
+
+	let releaseData = matchingReleases[0];
+	if (releaseData !== undefined) {
+		if (releaseData.draft !== true) {
+			throw new Error(`Release ${tag} already exists`);
+		}
+		assertDraftRelease({ commit, releaseData, releaseNotes, tag });
+	}
+
+	const existingTagResponse = await request(
 		`${selectedApiRoot}/git/ref/tags/${encodeURIComponent(tag)}`,
 		{ headers },
 	);
-	if (existingTag.status !== 404) {
-		throw new Error(
-			`Tag ${tag} already exists or cannot be checked (HTTP ${existingTag.status})`,
-		);
+	let tagExists = false;
+	if (existingTagResponse.ok) {
+		if (releaseData === undefined) {
+			throw new Error(`Refusing existing tag ${tag} without a matching draft release`);
+		}
+		assertTag({ commit, tag, tagData: await existingTagResponse.json() });
+		tagExists = true;
+	} else if (existingTagResponse.status !== 404) {
+		throw new Error(`Reading tag ${tag} failed with HTTP ${existingTagResponse.status}`);
 	}
 
-	const created = await request(`${selectedApiRoot}/releases`, {
-		body: JSON.stringify({
-			body: releaseNotes,
-			draft: true,
-			name: tag,
-			tag_name: tag,
-			target_commitish: commit,
-		}),
-		headers: { ...headers, "Content-Type": "application/json" },
-		method: "POST",
-	});
-	if (!created.ok) {
-		throw new Error(
-			`Creating release failed with HTTP ${created.status}: ${await created.text()}`,
-		);
+	if (releaseData === undefined) {
+		const created = await request(`${selectedApiRoot}/releases`, {
+			body: JSON.stringify({
+				body: releaseNotes,
+				draft: true,
+				name: tag,
+				tag_name: tag,
+				target_commitish: commit,
+			}),
+			headers: { ...headers, "Content-Type": "application/json" },
+			method: "POST",
+		});
+		if (!created.ok) {
+			throw new Error(
+				`Creating release failed with HTTP ${created.status}: ${await created.text()}`,
+			);
+		}
+		releaseData = await created.json();
+		assertDraftRelease({ commit, releaseData, releaseNotes, tag });
 	}
-	const releaseData = await created.json();
-	if (typeof releaseData.id !== "number" || typeof releaseData.upload_url !== "string") {
-		throw new Error("GitHub returned an invalid release response");
+
+	const existingAssetNames = new Set();
+	for (const asset of releaseData.assets) {
+		if (typeof asset?.name !== "string" || existingAssetNames.has(asset.name)) {
+			throw new Error(`Refusing ambiguous release asset state for ${tag}`);
+		}
+		existingAssetNames.add(asset.name);
+		const expected = assetMetadata.get(asset.name);
+		if (expected === undefined) {
+			throw new Error(`Refusing unexpected release asset ${asset.name} for ${tag}`);
+		}
+		assertReleaseAsset({ asset, expected, tag });
 	}
-	if (releaseData.tag_name !== tag || releaseData.draft !== true) {
-		throw new Error("GitHub created a release with unexpected identity or state");
-	}
+
 	const uploadRoot = releaseData.upload_url.replace("{?name,label}", "");
 	for (const name of releaseAssets) {
-		const body = assetBodies.get(name);
-		if (body === undefined) {
+		if (existingAssetNames.has(name)) {
+			continue;
+		}
+		const expected = assetMetadata.get(name);
+		if (expected === undefined) {
 			throw new Error(`Release asset ${name} was not prepared for upload`);
 		}
 		const uploaded = await request(`${uploadRoot}?name=${encodeURIComponent(name)}`, {
-			body,
+			body: expected.body,
 			headers: { ...headers, "Content-Type": "application/octet-stream" },
 			method: "POST",
 		});
@@ -118,18 +198,31 @@ export const publishRelease = async ({
 				`Uploading ${name} failed with HTTP ${uploaded.status}: ${await uploaded.text()}`,
 			);
 		}
+		assertReleaseAsset({ asset: await uploaded.json(), expected, tag });
 	}
-	const publishedTag = await request(
+
+	if (!tagExists) {
+		const createdTag = await request(`${selectedApiRoot}/git/refs`, {
+			body: JSON.stringify({ ref: `refs/tags/${tag}`, sha: commit }),
+			headers: { ...headers, "Content-Type": "application/json" },
+			method: "POST",
+		});
+		if (!createdTag.ok) {
+			throw new Error(
+				`Creating tag ${tag} failed with HTTP ${createdTag.status}: ${await createdTag.text()}`,
+			);
+		}
+		assertTag({ commit, tag, tagData: await createdTag.json() });
+	}
+	const verifiedTag = await request(
 		`${selectedApiRoot}/git/ref/tags/${encodeURIComponent(tag)}`,
 		{ headers },
 	);
-	if (!publishedTag.ok) {
-		throw new Error(`Reading created tag failed with HTTP ${publishedTag.status}`);
+	if (!verifiedTag.ok) {
+		throw new Error(`Reading created tag failed with HTTP ${verifiedTag.status}`);
 	}
-	const tagData = await publishedTag.json();
-	if (tagData?.object?.type !== "commit" || tagData.object.sha !== commit) {
-		throw new Error(`Created tag ${tag} does not resolve directly to ${commit}`);
-	}
+	assertTag({ commit, tag, tagData: await verifiedTag.json() });
+
 	const published = await request(`${selectedApiRoot}/releases/${releaseData.id}`, {
 		body: JSON.stringify({ draft: false }),
 		headers: { ...headers, "Content-Type": "application/json" },
@@ -139,6 +232,10 @@ export const publishRelease = async ({
 		throw new Error(
 			`Publishing release failed with HTTP ${published.status}: ${await published.text()}`,
 		);
+	}
+	const publishedData = await published.json();
+	if (publishedData?.tag_name !== tag || publishedData.draft !== false) {
+		throw new Error("GitHub published a release with unexpected identity or state");
 	}
 };
 
@@ -162,7 +259,8 @@ const main = async () => {
 	await publishRelease({
 		commit,
 		notesPath,
-		releaseRoot: resolve(import.meta.dirname, "../../dist/release"),
+		releaseRoot:
+			process.env.NARTCTL_RELEASE_ROOT ?? resolve(import.meta.dirname, "../../dist/release"),
 		repository,
 		tag,
 		token,
