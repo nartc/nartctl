@@ -1,8 +1,8 @@
 {
-  "_tag": "DialRequest",
-  "protocolVersion": 1,
-  "sandboxId": "sandbox-1",
-  "approvedService": "preview",
-  "port": 4204,
-  "streamId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	"_tag": "DialRequest",
+	"protocolVersion": 1,
+	"sandboxId": "sandbox-1",
+	"approvedService": "preview",
+	"port": 4204,
+	"streamId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 }

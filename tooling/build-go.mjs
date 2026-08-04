@@ -7,20 +7,20 @@ const outputRoot = resolve(repositoryRoot, "dist");
 const binaryRoot = resolve(outputRoot, "bin");
 
 const run = (command, args, options = {}) => {
-  const result = spawnSync(command, args, {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-    stdio: "inherit",
-    ...options,
-  });
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
-  }
+	const result = spawnSync(command, args, {
+		cwd: repositoryRoot,
+		encoding: "utf8",
+		stdio: "inherit",
+		...options,
+	});
+	if (result.status !== 0) {
+		process.exit(result.status ?? 1);
+	}
 };
 
 const capture = (args, fallback) => {
-  const result = spawnSync("git", args, { cwd: repositoryRoot, encoding: "utf8" });
-  return result.status === 0 ? result.stdout.trim() : fallback;
+	const result = spawnSync("git", args, { cwd: repositoryRoot, encoding: "utf8" });
+	return result.status === 0 ? result.stdout.trim() : fallback;
 };
 
 const version = process.env.NARTCTL_VERSION ?? "dev";
@@ -32,35 +32,35 @@ rmSync(binaryRoot, { force: true, recursive: true });
 mkdirSync(binaryRoot, { recursive: true });
 
 for (const target of [
-  { command: "nartctl-host", os: "darwin", arch: "arm64" },
-  { command: "nartctl-host", os: "linux", arch: "amd64" },
-  { command: "nartctl-guest", os: "linux", arch: "arm64" },
-  { command: "nartctl-guest", os: "linux", arch: "amd64" },
+	{ command: "nartctl-host", os: "darwin", arch: "arm64" },
+	{ command: "nartctl-host", os: "linux", arch: "amd64" },
+	{ command: "nartctl-guest", os: "linux", arch: "arm64" },
+	{ command: "nartctl-guest", os: "linux", arch: "amd64" },
 ]) {
-  run(
-    "go",
-    [
-      "build",
-      "-trimpath",
-      "-ldflags",
-      ldflags,
-      "-o",
-      resolve(binaryRoot, `${target.command}-${target.os}-${target.arch}`),
-      `./cmd/${target.command}`,
-    ],
-    {
-      env: { ...process.env, CGO_ENABLED: "0", GOARCH: target.arch, GOOS: target.os },
-    },
-  );
+	run(
+		"go",
+		[
+			"build",
+			"-trimpath",
+			"-ldflags",
+			ldflags,
+			"-o",
+			resolve(binaryRoot, `${target.command}-${target.os}-${target.arch}`),
+			`./cmd/${target.command}`,
+		],
+		{
+			env: { ...process.env, CGO_ENABLED: "0", GOARCH: target.arch, GOOS: target.os },
+		},
+	);
 }
 
 for (const application of ["controller", "cli"]) {
-  const destination = resolve(outputRoot, application);
-  rmSync(destination, { force: true, recursive: true });
-  cpSync(resolve(repositoryRoot, "apps", application, "dist"), destination, { recursive: true });
+	const destination = resolve(outputRoot, application);
+	rmSync(destination, { force: true, recursive: true });
+	cpSync(resolve(repositoryRoot, "apps", application, "dist"), destination, { recursive: true });
 }
 cpSync(
-  resolve(repositoryRoot, "apps/controller/src/migrations"),
-  resolve(outputRoot, "controller/migrations"),
-  { recursive: true },
+	resolve(repositoryRoot, "apps/controller/src/migrations"),
+	resolve(outputRoot, "controller/migrations"),
+	{ recursive: true },
 );

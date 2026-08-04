@@ -1,32 +1,32 @@
 {
-  "name": "nartctl",
-  "private": true,
-  "type": "module",
-  "packageManager": "pnpm@11.20.0",
-  "scripts": {
-    "biome:ci": "biome ci .",
-    "biome:fix": "biome check --write .",
-    "build": "pnpm -r --if-present build && node tooling/build-go.mjs",
-    "check:policy": "node tooling/biome/check-policy.mjs",
-    "test": "pnpm run test:ts && go test ./...",
-    "test:e2e": "playwright test",
-    "test:ts": "vitest run",
-    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit"
-  },
-  "devDependencies": {
-    "@biomejs/biome": "^2.5.0",
-    "@effect/vitest": "catalog:",
-    "@playwright/test": "^1.62.0",
-    "@solidjs/testing-library": "^0.8.10",
-    "@testing-library/jest-dom": "6.9.1",
-    "@types/node": "^24.0.0",
-    "jsdom": "^30.0.0",
-    "msw": "^2.15.0",
-    "solid-js": "catalog:",
-    "tsx": "^4.20.0",
-    "typescript": "^7.0.0",
-    "vite": "catalog:",
-    "vite-plugin-solid": "catalog:",
-    "vitest": "^4.1.0"
-  }
+	"name": "nartctl",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@11.20.0",
+	"scripts": {
+		"biome:ci": "biome ci .",
+		"biome:fix": "biome check --write .",
+		"build": "pnpm -r --if-present build && node tooling/build-go.mjs",
+		"check:policy": "node tooling/biome/check-policy.mjs",
+		"test": "pnpm run test:ts && go test ./...",
+		"test:e2e": "playwright test",
+		"test:ts": "vitest run",
+		"typecheck": "tsc -p tsconfig.typecheck.json --noEmit"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.5.0",
+		"@effect/vitest": "catalog:",
+		"@playwright/test": "^1.62.0",
+		"@solidjs/testing-library": "^0.8.10",
+		"@testing-library/jest-dom": "6.9.1",
+		"@types/node": "^24.0.0",
+		"jsdom": "^30.0.0",
+		"msw": "^2.15.0",
+		"solid-js": "catalog:",
+		"tsx": "^4.20.0",
+		"typescript": "^7.0.0",
+		"vite": "catalog:",
+		"vite-plugin-solid": "catalog:",
+		"vitest": "^4.1.0"
+	}
 }

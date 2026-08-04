@@ -8,10 +8,10 @@ import "./tokens.css";
 
 const root = document.getElementById("root");
 if (root === null) {
-  throw new Error("Missing dashboard root element");
+	throw new Error("Missing dashboard root element");
 }
 
 Effect.runPromise(loadDashboardConfig(new URL(window.location.href))).then(({ controllerUrl }) => {
-  makeControllerClient(controllerUrl);
-  render(() => <App />, root);
+	makeControllerClient(controllerUrl);
+	render(() => <App />, root);
 });

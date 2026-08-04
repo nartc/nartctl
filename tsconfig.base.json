@@ -1,27 +1,27 @@
 {
-  "$schema": "https://json.schemastore.org/tsconfig",
-  "compilerOptions": {
-    "allowJs": false,
-    "declaration": true,
-    "declarationMap": true,
-    "exactOptionalPropertyTypes": true,
-    "forceConsistentCasingInFileNames": true,
-    "lib": ["ES2024", "DOM", "DOM.Iterable"],
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "noEmit": true,
-    "noFallthroughCasesInSwitch": true,
-    "noImplicitOverride": true,
-    "noUncheckedIndexedAccess": true,
-    "noUncheckedSideEffectImports": true,
-    "paths": {
-      "@nartctl/controller-client": ["./packages/controller-client/src/index.ts"],
-      "@nartctl/domain": ["./packages/domain/src/index.ts"],
-      "@nartctl/protocol": ["./packages/protocol/src/index.ts"]
-    },
-    "skipLibCheck": true,
-    "strict": true,
-    "target": "ES2024",
-    "verbatimModuleSyntax": true
-  }
+	"$schema": "https://json.schemastore.org/tsconfig",
+	"compilerOptions": {
+		"allowJs": false,
+		"declaration": true,
+		"declarationMap": true,
+		"exactOptionalPropertyTypes": true,
+		"forceConsistentCasingInFileNames": true,
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"noEmit": true,
+		"noFallthroughCasesInSwitch": true,
+		"noImplicitOverride": true,
+		"noUncheckedIndexedAccess": true,
+		"noUncheckedSideEffectImports": true,
+		"paths": {
+			"@nartctl/controller-client": ["./packages/controller-client/src/index.ts"],
+			"@nartctl/domain": ["./packages/domain/src/index.ts"],
+			"@nartctl/protocol": ["./packages/protocol/src/index.ts"]
+		},
+		"skipLibCheck": true,
+		"strict": true,
+		"target": "ES2024",
+		"verbatimModuleSyntax": true
+	}
 }

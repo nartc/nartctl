@@ -1,10 +1,10 @@
 {
-  "extends": "./tsconfig.base.json",
-  "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
-    "rootDir": ".",
-    "types": ["node", "vitest/globals"]
-  },
-  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "tooling/**/*.mjs", "*.ts"]
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		"jsx": "preserve",
+		"jsxImportSource": "solid-js",
+		"rootDir": ".",
+		"types": ["node", "vitest/globals"]
+	},
+	"include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "tooling/**/*.mjs", "*.ts"]
 }

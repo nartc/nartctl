@@ -1,12 +1,12 @@
 {
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "rootDir": ".",
-    "types": ["vite/client", "vitest/globals"]
-  },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"jsx": "preserve",
+		"jsxImportSource": "solid-js",
+		"module": "ESNext",
+		"moduleResolution": "Bundler",
+		"rootDir": ".",
+		"types": ["vite/client", "vitest/globals"]
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]
 }

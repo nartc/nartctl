@@ -1,14 +1,14 @@
 {
-  "_tag": "SshAgentOpen",
-  "protocolVersion": 1,
-  "subject": {
-    "_tag": "SandboxAttempt",
-    "sandboxId": "33333333-3333-4333-8333-333333333333",
-    "attemptId": "55555555-5555-4555-8555-555555555555",
-    "executionEpochId": "66666666-6666-4666-8666-666666666666",
-    "fencingToken": "77777777-7777-4777-8777-777777777777"
-  },
-  "gitIdentityFingerprint": "SHA256:tower",
-  "gitIdentityConfigRevision": 4,
-  "streamId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	"_tag": "SshAgentOpen",
+	"protocolVersion": 1,
+	"subject": {
+		"_tag": "SandboxAttempt",
+		"sandboxId": "33333333-3333-4333-8333-333333333333",
+		"attemptId": "55555555-5555-4555-8555-555555555555",
+		"executionEpochId": "66666666-6666-4666-8666-666666666666",
+		"fencingToken": "77777777-7777-4777-8777-777777777777"
+	},
+	"gitIdentityFingerprint": "SHA256:tower",
+	"gitIdentityConfigRevision": 4,
+	"streamId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 }

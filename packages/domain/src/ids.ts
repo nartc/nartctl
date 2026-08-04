@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 
 const randomId = (brand: string) =>
-  Schema.String.pipe(Schema.check(Schema.isUUID(4)), Schema.brand(brand));
+	Schema.String.pipe(Schema.check(Schema.isUUID(4)), Schema.brand(brand));
 
 export const HostId = randomId("HostId");
 export type HostId = typeof HostId.Type;
@@ -58,24 +58,24 @@ export const FencingToken = randomId("FencingToken");
 export type FencingToken = typeof FencingToken.Type;
 
 export const Timestamp = Schema.String.pipe(
-  Schema.check(
-    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/, {
-      expected: "an RFC 3339 UTC timestamp",
-    }),
-  ),
-  Schema.brand("Timestamp"),
+	Schema.check(
+		Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/, {
+			expected: "an RFC 3339 UTC timestamp",
+		}),
+	),
+	Schema.brand("Timestamp"),
 );
 export type Timestamp = typeof Timestamp.Type;
 
 export const GitCommit = Schema.String.pipe(
-  Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/, { expected: "a full lowercase Git commit" })),
-  Schema.brand("GitCommit"),
+	Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/, { expected: "a full lowercase Git commit" })),
+	Schema.brand("GitCommit"),
 );
 export type GitCommit = typeof GitCommit.Type;
 
 export const Sha256Digest = Schema.String.pipe(
-  Schema.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/, { expected: "a sha256:<hex> digest" })),
-  Schema.brand("Sha256Digest"),
+	Schema.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/, { expected: "a sha256:<hex> digest" })),
+	Schema.brand("Sha256Digest"),
 );
 export type Sha256Digest = typeof Sha256Digest.Type;
 

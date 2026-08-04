@@ -1,20 +1,20 @@
 {
-  "name": "@nartctl/controller-client",
-  "private": true,
-  "type": "module",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
-  },
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
-  },
-  "dependencies": {
-    "@nartctl/domain": "workspace:*",
-    "@nartctl/protocol": "workspace:*",
-    "effect": "catalog:"
-  }
+	"name": "@nartctl/controller-client",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json --noEmit"
+	},
+	"dependencies": {
+		"@nartctl/domain": "workspace:*",
+		"@nartctl/protocol": "workspace:*",
+		"effect": "catalog:"
+	}
 }

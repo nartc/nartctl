@@ -1,22 +1,22 @@
 {
-  "name": "@nartctl/cli",
-  "private": true,
-  "type": "module",
-  "bin": {
-    "nartctl": "dist/main.js"
-  },
-  "files": [
-    "dist"
-  ],
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "dev": "tsx watch src/main.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
-  },
-  "dependencies": {
-    "@effect/platform-node": "catalog:",
-    "@nartctl/controller-client": "workspace:*",
-    "@nartctl/domain": "workspace:*",
-    "effect": "catalog:"
-  }
+	"name": "@nartctl/cli",
+	"private": true,
+	"type": "module",
+	"bin": {
+		"nartctl": "dist/main.js"
+	},
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"dev": "tsx watch src/main.ts",
+		"typecheck": "tsc -p tsconfig.json --noEmit"
+	},
+	"dependencies": {
+		"@effect/platform-node": "catalog:",
+		"@nartctl/controller-client": "workspace:*",
+		"@nartctl/domain": "workspace:*",
+		"effect": "catalog:"
+	}
 }
