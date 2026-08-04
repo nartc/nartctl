@@ -1,0 +1,32 @@
+schemaVersion: 1
+name: tower
+runner: firecracker
+platform: linux-amd64-firecracker-v1
+capacity:
+  maxVMs: 3
+  maxImageBuilders: 1
+  maxAllocatedVCPUs: 6
+  maxAllocatedMemoryMiB: 10240
+  maxAllocatedDiskGiB: 128
+  maxPerVMVCPUs: 4
+  maxPerVMMemoryMiB: 8192
+  maxPerVMDiskGiB: 64
+  defaultVCPUs: 2
+  defaultMemoryMiB: 3072
+  defaultDiskGiB: 32
+storage:
+  dataDir: /var/lib/nartctl
+  lowFreeBytes: 42949672960
+  criticalFreeBytes: 21474836480
+firecracker:
+  binaryPath: /usr/local/bin/firecracker
+  jailerPath: /usr/local/bin/jailer
+  kvmPath: /dev/kvm
+  expectedVersion: 1.15.1
+onePassword:
+  enabled: true
+gitSsh:
+  mode: agent
+  agentSocket: /home/nartctower/.1password/agent.sock
+  publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
+  displayName: tower-github

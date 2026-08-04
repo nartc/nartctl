@@ -203,6 +203,17 @@ provider SDK until a required API cannot be expressed cleanly through that
 boundary. A disabled/unavailable Layer returns deterministic placement rather
 than blocking manual work.
 
+For a future adaptive-placement revision, persist versioned
+`PlacementObservation` records in Controller SQLite through the same Effect SQL
+boundary. Record requested and admitted resources, candidate and selection
+metadata, phase timings, measured peak resource use, and typed completion or
+infrastructure outcomes. Build comparable-run summaries with explicit,
+versioned feature extraction; pass only bounded sanitized summaries to the
+`PlacementAdvisor`. Do not make an external vector database, training pipeline,
+or provider-managed memory part of the runtime contract. Eligibility, capacity,
+and admission remain deterministic enforcement even when historical evidence
+influences ranking.
+
 Compose optional telemetry once at the Controller process boundary. The OTLP
 Layer receives decoded endpoint, transport, service attributes, and any header
 reference resolved only on M5. It exports redacted structured signals with
@@ -417,6 +428,17 @@ not enter the Controller database, Template, WorkOrder envelope, or 1Password
 input pipeline. A missing, locked, or mismatched identity is Host readiness
 `needs-ssh-unlock`, not a reason to fall back to HTTPS.
 
+Tower's Phase 1 Host configuration uses `agent` mode, the owner-session
+1Password socket at `/home/nartctower/.1password/agent.sock`, and the pinned
+public fingerprint
+`SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`. Its availability policy is
+owner-present: Git-dependent work may enter `needs-ssh-unlock` after reboot or
+1Password lock until Chau unlocks the desktop session and authorizes the narrow
+relay. Do not make the socket group-readable, add the service account to the
+owner's session, or expose unselected agent identities. A future unattended
+provider may use a read-only GitHub App behind the same Host identity boundary;
+that provider is not a Phase 1 dependency.
+
 For each Sandbox epoch or Prepare attempt, the Host creates a bounded relay
 backed by that configured identity and serves agent-protocol messages only for
 the current subject/epoch.
@@ -438,6 +460,20 @@ nartctl-host inventory [--json]
 ```
 
 The service mode and diagnostic commands share typed read-only inspection code.
+Host configuration is a single versioned YAML document decoded with
+`yaml.Decoder.KnownFields(true)`, a 1 MiB bound, no aliases, no unknown fields,
+and no group/world-writable file. It defines positive per-run defaults,
+per-VM ceilings, aggregate vCPU/memory/disk ceilings, VM and image-builder slot
+limits, storage watermarks, exact runner dependency paths/versions, and one
+pinned Git SSH identity. Invalid configuration prevents service startup; a
+dependency or owner-unlock condition is reported without mutating Host state.
+
+The Host capacity ledger owns atomic reservations for VM slots, the image-builder
+subset, vCPUs, memory MiB, and disk GiB. Every requested dimension must be
+positive and within its per-VM ceiling. A failed aggregate reservation changes
+nothing, and releasing a successful reservation is idempotent. Controller
+placement estimates never override this local ledger.
+
 Diagnostics open Host configuration, SQLite, filesystem, and process state
 without taking lifecycle ownership or writing reconciliation records. Human
 output is the default; `--json` has a versioned schema, stdout-only data,

@@ -11,7 +11,7 @@ import (
 func TestServiceStatusHandshake(t *testing.T) {
 	t.Parallel()
 
-	directory := t.TempDir()
+	directory := shortTempDir(t)
 	socketPath := filepath.Join(directory, "host.sock")
 	service := Service{
 		Build: BuildInfo{
@@ -67,7 +67,7 @@ func TestServiceStatusHandshake(t *testing.T) {
 func TestServiceRefusesToReplaceRegularFile(t *testing.T) {
 	t.Parallel()
 
-	socketPath := filepath.Join(t.TempDir(), "host.sock")
+	socketPath := filepath.Join(shortTempDir(t), "host.sock")
 	if err := os.WriteFile(socketPath, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +85,19 @@ func TestServiceRefusesToReplaceRegularFile(t *testing.T) {
 	}
 	if string(data) != "keep" {
 		t.Fatalf("regular file changed: %q", data)
+	}
+}
+
+func TestServiceStatusUsesReadinessProbe(t *testing.T) {
+	t.Parallel()
+
+	service := Service{
+		Build:           BuildInfo{Name: "nartctl-host"},
+		ProtocolVersion: 1,
+		SocketPath:      "/unused",
+		Ready:           func() bool { return false },
+	}
+	if status := service.status(); status.Ready {
+		t.Fatalf("expected the service readiness probe to be reflected: %+v", status)
 	}
 }

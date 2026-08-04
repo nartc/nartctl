@@ -37,6 +37,10 @@ failure returns to the SSH prompt.
 | Host operating-system hostname | `nartctowerssh` |
 | Operating system | Fedora Linux 44 Workstation |
 | Architecture | `x86_64` / release architecture `linux_amd64` |
+| Logical CPUs available to Fedora | 6 |
+| Installed memory | 15 GiB reported by `free` |
+| Available memory at capacity inventory | 14 GiB |
+| Swap | 8 GiB zram, unused at capacity inventory |
 | Motherboard | ASUS PRIME Z370-A |
 | Firmware | American Megatrends / ASUS BIOS 2801 |
 | Administrative account groups | `nartctower`, `wheel` |
@@ -312,6 +316,120 @@ Repeat the procedure with distinct values and a distinct 1Password SSH key:
 Do not assume M2's macOS account name matches its Tailscale machine name or its
 operating-system hostname.
 
+## Tower outbound GitHub SSH identity
+
+Tower uses a separate, dedicated 1Password SSH identity when it needs to read
+private GitHub repositories. This is independent of the `nartctl M5 to tower`
+administration key described above: the administration key authenticates M5 to
+Tower, while this identity authenticates Tower to GitHub.
+
+The verified Tower values are:
+
+| Field | Verified value |
+| --- | --- |
+| 1Password CLI | `/usr/bin/op`, version `2.38.1` |
+| 1Password agent socket | `~/.1password/agent.sock` |
+| Dedicated identity label | `SSH Key - tower` |
+| Dedicated identity fingerprint | `SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0` |
+| Public-only identity file | `~/.ssh/tower-github.pub` |
+| GitHub Ed25519 host fingerprint | `SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU` |
+| Private repository proof | `git@github.com:nartc/nartctl.git` |
+
+After installing the 1Password desktop application and CLI on the Host, enable
+the 1Password SSH agent and create a dedicated Ed25519 SSH Key item for the
+Host. Confirm that the agent socket exists and inspect every identity it exposes:
+
+```sh
+command -v op
+op --version
+
+export SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
+
+test -S "$SSH_AUTH_SOCK"
+ssh-add -l -E sha256
+```
+
+At Tower's enrollment checkpoint, the agent exposed exactly the dedicated
+`SSH Key - tower` identity shown in the table. Confirm that its public key is
+registered with the intended GitHub account before proceeding.
+
+Do not accept GitHub's SSH host key based only on a network scan. Obtain the
+currently published host-key fingerprints from GitHub's official documentation,
+then compare the scanned Ed25519 fingerprint exactly:
+
+```sh
+ssh-keyscan -t ed25519 github.com 2>/dev/null |
+  ssh-keygen -lf /dev/stdin -E sha256
+```
+
+Only after the fingerprint matches, add GitHub's published public host key to
+`~/.ssh/known_hosts`. Re-read the stored entry and require the same fingerprint.
+
+Save the public half of the sole exposed agent identity and verify it. This does
+not export or persist the private key:
+
+```sh
+export SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
+ssh-add -L > "$HOME/.ssh/tower-github.pub"
+chmod 0644 "$HOME/.ssh/tower-github.pub"
+ssh-keygen -lf "$HOME/.ssh/tower-github.pub" -E sha256
+```
+
+Put the specific `github.com` block before the wildcard block in
+`~/.ssh/config`, because OpenSSH retains the first value it obtains for most
+configuration parameters:
+
+```sshconfig
+Host github.com
+    HostName github.com
+    User git
+    IdentityAgent ~/.1password/agent.sock
+    IdentityFile ~/.ssh/tower-github.pub
+    IdentitiesOnly yes
+    ForwardAgent no
+
+Host *
+    IdentityAgent ~/.1password/agent.sock
+```
+
+Prove both account authentication and private-repository read access without an
+inherited `SSH_AUTH_SOCK` environment variable:
+
+```sh
+env -u SSH_AUTH_SOCK ssh \
+  -o BatchMode=yes \
+  -o StrictHostKeyChecking=yes \
+  -T github.com
+
+env -u SSH_AUTH_SOCK git ls-remote \
+  --exit-code \
+  git@github.com:nartc/nartctl.git \
+  HEAD
+```
+
+GitHub's successful no-shell response exits `1`; the private-repository query
+must exit `0`. Tower passed and resolved `HEAD` to
+`6aeab5071c5d51110b78abfafe5aa07be24c1c9c`.
+
+This checkpoint proves access for the interactive `nartctower` account only.
+The socket is owned by that account, and the `nartctl-host` systemd service runs
+as the separate `nartctl` identity with home-directory protection. Do not relax
+the socket permissions or expose every desktop-agent identity to the service.
+
+Tower's Phase 1 policy is **owner-present unlock**. After a reboot, after
+1Password locks or quits, or when the selected identity has not yet been
+authorized for the relay process, Git-dependent acceptance, Prepare, launch, or
+recovery reports the recoverable `needs-ssh-unlock` condition. It does not fall
+back to HTTPS, loosen the agent socket, substitute another key, destroy the run,
+or silently proceed without Git access. Work that does not require a new SSH
+signature is not stopped merely because the identity becomes unavailable.
+
+The owner clears the condition by logging into Tower's desktop session,
+unlocking 1Password, and authorizing the pinned Tower identity for the narrow
+Host relay. A future unattended configuration may replace the Host-local
+provider with a read-only GitHub App without changing these run-state semantics;
+it is not part of Phase 1.
+
 ## Post-SSH Host inventory
 
 After key-only SSH passes, collect the values required to define the release
@@ -354,6 +472,8 @@ rollbackRetentionCount:
 Tower's inventory established:
 
 - the release platform is Linux AMD64;
+- Fedora exposes 6 logical CPUs, 15 GiB RAM with 14 GiB available at the
+  capacity checkpoint, and an unused 8 GiB zram swap device;
 - `/opt` and `/var/lib` resolve to the same encrypted Btrfs root filesystem, so
   a deliberately chosen same-filesystem layout can support atomic rename;
 - systemd is the service manager;
@@ -363,6 +483,35 @@ Tower's inventory established:
   currently available;
 - the installer therefore needs a narrow, preconfigured privileged activation
   boundary rather than unrestricted passwordless sudo.
+
+The initial measured Tower capacity configuration is:
+
+```yaml
+capacity:
+  maxVMs: 3
+  maxImageBuilders: 1
+  maxAllocatedVCPUs: 6
+  maxAllocatedMemoryMiB: 10240
+  maxAllocatedDiskGiB: 128
+  maxPerVMVCPUs: 4
+  maxPerVMMemoryMiB: 8192
+  maxPerVMDiskGiB: 64
+  defaultVCPUs: 2
+  defaultMemoryMiB: 3072
+  defaultDiskGiB: 32
+storage:
+  lowFreeBytes: 42949672960
+  criticalFreeBytes: 21474836480
+```
+
+Runs may request CPU, memory, and disk independently. Tower rejects any request
+above a per-VM ceiling and atomically queues rather than partially admitting a
+request that would exceed an aggregate or slot limit. The allocation ceiling
+deliberately excludes swap. Tower is dedicated to nartctl, so three ordinary
+runs may each use the 2-vCPU, 3-GiB, 32-GiB defaults concurrently. The 10-GiB
+aggregate guest-memory ceiling still leaves roughly 5 GiB for Fedora,
+Firecracker overhead, and filesystem cache. A run enlarged toward the per-VM
+ceiling reduces the number of other runs that can be admitted beside it.
 
 The follow-up runtime inventory established:
 
@@ -528,6 +677,54 @@ missing `install-manifest.json` error. An unrelated `sudo -n /usr/bin/true`
 still failed with `a password is required`. Both commands exited `1` for these
 different expected reasons, proving that the `NOPASSWD` grant is limited to the
 fixed helper rather than the administrator account generally.
+
+### Phase 1 Host readiness candidate
+
+Before release or activation, stage the candidate Host binary and public Host
+configuration in a unique `/tmp/nartctl-readiness.XXXXXX` directory. Make the
+directory traversable and the binary executable, then verify both transferred
+files. Tower's validated candidate values were:
+
+| Staged file | SHA-256 |
+| --- | --- |
+| `nartctl-host-linux-amd64` | `b7e6e9cf980bf5e3fb7aa25716eb2ab7a6055584da8f30297b39bfdc5a13448c` |
+| `host.yaml` | `2f074f609d21826c49b89af0d93818f09f077bcc89681286616d179c722ccdee` |
+
+Run both diagnostics as the eventual `nartctl` service identity against the
+staged configuration:
+
+```sh
+sudo -u nartctl \
+  /tmp/nartctl-readiness.XXXXXX/nartctl-host-linux-amd64 \
+  inventory \
+  --config /tmp/nartctl-readiness.XXXXXX/host.yaml \
+  --json
+
+sudo -u nartctl \
+  /tmp/nartctl-readiness.XXXXXX/nartctl-host-linux-amd64 \
+  doctor \
+  --config /tmp/nartctl-readiness.XXXXXX/host.yaml \
+  --json
+```
+
+Tower's live inventory passed with core `ready: true`: the 3-VM capacity policy,
+storage, KVM read/write access, Firecracker `1.15.1`, and Jailer `1.15.1` were
+all ready. The checkpoint observed `16686837760` total memory bytes,
+`13149138944` available memory bytes, and `208485486592` free filesystem bytes.
+Inventory exited `0`.
+
+The configured owner SSH agent was unavailable to the `nartctl` service
+identity, so Git readiness truthfully reported the expected
+`needs-owner-unlock` condition. Because Git identity is not required for core
+Host operation, inventory remained ready. The stricter doctor result was
+`healthy: false` and exited `1`, with every required check ready and only the
+non-required `git-ssh-identity` check unavailable. This is the approved Phase 1
+owner-present state, not a Firecracker Host failure.
+
+Successful staging diagnostics do not authorize installing the temporary
+candidate as production. Publish and verify an immutable nartctl release, then
+install the matching release assets and production configuration through the
+approved helper.
 
 This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
 Fedora with SELinux enforcing. Some underlying conventions also exist on other

@@ -41,15 +41,20 @@ type Service struct {
 	Build           BuildInfo
 	ProtocolVersion int
 	SocketPath      string
+	Ready           func() bool
 }
 
 func (service Service) status() Status {
+	ready := true
+	if service.Ready != nil {
+		ready = service.Ready()
+	}
 	return Status{
 		SchemaVersion:   StatusSchemaVersion,
 		Build:           service.Build,
 		ProtocolVersion: service.ProtocolVersion,
 		PID:             os.Getpid(),
-		Ready:           true,
+		Ready:           ready,
 	}
 }
 

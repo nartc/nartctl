@@ -906,15 +906,33 @@ Static settings installed deliberately on each Host:
 name: tower
 runner: firecracker
 platform: linux-amd64-firecracker-v1
-maxVMs: 3
-maxImageBuilders: 1
-dataDir: /var/lib/nartctl
+capacity:
+  maxVMs: 3
+  maxImageBuilders: 1
+  maxAllocatedVCPUs: 6
+  maxAllocatedMemoryMiB: 10240
+  maxAllocatedDiskGiB: 128
+  maxPerVMVCPUs: 4
+  maxPerVMMemoryMiB: 8192
+  maxPerVMDiskGiB: 64
+  defaultVCPUs: 2
+  defaultMemoryMiB: 3072
+  defaultDiskGiB: 32
+storage:
+  dataDir: /var/lib/nartctl
+  lowFreeBytes: 42949672960
+  criticalFreeBytes: 21474836480
+firecracker:
+  binaryPath: /usr/local/bin/firecracker
+  jailerPath: /usr/local/bin/jailer
+  kvmPath: /dev/kvm
+  expectedVersion: 1.15.1
 onePassword:
   enabled: true
 gitSsh:
-  mode: keyFile
-  keyPath: /etc/nartctl/github_ed25519
-  publicKeyFingerprint: SHA256:<tower-key-fingerprint>
+  mode: agent
+  agentSocket: /home/nartctower/.1password/agent.sock
+  publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
   displayName: tower-github
 ```
 
@@ -928,6 +946,16 @@ Controller API. Host readiness reports the display name, public fingerprint,
 availability, and whether an owner unlock is currently required—never private
 key bytes. Host labels are descriptive scheduling hints, not secret
 authorization.
+
+Tower's Phase 1 selection is the `agent` configuration shown above. It is an
+owner-present capability: after a reboot or 1Password lock, Git-dependent work
+reports `needs-ssh-unlock` until the owner logs into Tower, unlocks 1Password,
+and authorizes the pinned identity for the narrow Host relay. The service does
+not gain direct access to every identity in the desktop agent, relax the
+owner-only agent-socket permissions, or substitute HTTPS credentials. This
+availability choice is local to Tower; the provider boundary may later use a
+read-only GitHub App for unattended operation without changing WorkOrder or
+Template semantics.
 
 ### Environment and Template configuration
 
@@ -1499,13 +1527,25 @@ Host configuration uses understandable limits:
 ```yaml
 tower:
   platform: linux-amd64-firecracker-v1
-  maxVMs: 3
-  maxImageBuilders: 1
+  capacity:
+    maxVMs: 3
+    maxImageBuilders: 1
+    maxAllocatedVCPUs: 6
+    maxAllocatedMemoryMiB: 10240
+    maxAllocatedDiskGiB: 128
+    maxPerVMVCPUs: 4
+    maxPerVMMemoryMiB: 8192
+    maxPerVMDiskGiB: 64
+    defaultVCPUs: 2
+    defaultMemoryMiB: 3072
+    defaultDiskGiB: 32
 
 m2:
   platform: darwin-arm64-vfkit-v1
-  maxVMs: 1
-  maxImageBuilders: 1
+  capacity:
+    maxVMs: 1
+    maxImageBuilders: 1
+    # CPU, memory, and disk values are set after M2 inventory.
 ```
 
 Definitions:
@@ -1519,14 +1559,36 @@ Definitions:
   a VM slot only when starting;
 - **reservation:** the resources attached to an admitted active transition, not
   a permanent allocation for every queued item.
+- **run resource request:** the requested positive vCPU, memory MiB, and disk GiB
+  for one builder or Sandbox VM. Omitted values use the Host defaults before
+  placement; an explicit value never bypasses a Host ceiling.
 
 `maxVMs` is the hard total across builder and Sandbox VMs. `maxImageBuilders` is
 a subset limit, not an extra allowance: `tower` may run three Sandboxes or two
 Sandboxes plus one builder, never four VMs. Host-side disk cloning or validation
 which launches no VM consumes no VM slot.
 
-The Host is the final enforcer. A Controller race cannot exceed `maxVMs` or the
-builder subset limit; the Host leaves excess accepted work queued.
+The aggregate vCPU, memory, and disk limits are independent hard ceilings across
+all active reservations. Per-VM limits reject an oversized request even when the
+Host is otherwise idle. Admission reserves the VM slot, optional builder subset
+slot, vCPUs, memory, and disk atomically before starting an active transition;
+failure reserves nothing. Resource release is idempotent. A request that fits
+the per-VM ceiling but not currently available aggregate capacity remains queued
+rather than being partially admitted or oversubscribed.
+
+Tower is dedicated to nartctl. Its initial measured configuration permits three
+ordinary 2-vCPU, 3-GiB, 32-GiB VMs concurrently. Linux schedules the six guest
+vCPUs alongside the small Host control-plane workload; the 10-GiB guest-memory
+ceiling leaves roughly 5 GiB of installed memory for Fedora, Firecracker
+overhead, and filesystem cache. A larger run may use up to 4 vCPUs, 8 GiB of
+memory, and 64 GiB of disk, but the aggregate ceilings automatically reduce the
+number of other runs that can start beside it. The 128-GiB aggregate disk
+ceiling, 40-GiB low-free watermark, and 20-GiB critical-free watermark fit the
+observed 221-GiB filesystem while leaving Host-operating headroom. Swap is not
+allocatable memory.
+
+The Host is the final enforcer. A Controller race cannot exceed a VM, builder,
+vCPU, memory, or disk limit; the Host leaves excess accepted work queued.
 
 Placement filters:
 
@@ -1550,6 +1612,23 @@ only the already eligible candidates, instruction text, and sanitized capability
 metadata to the configured LLM. The LLM may reorder and explain those candidates
 but cannot reintroduce a filtered Host/Template pair. An invalid or unavailable
 LLM response falls back to the deterministic ranking.
+
+A future adaptive-placement revision may learn from nartctl's own run history.
+The Controller retains a versioned placement observation for each WorkOrder:
+the eligible candidates, chosen Host and selection mode, requested and admitted
+resources, repository/Environment/Template revision identifiers, queue and
+phase durations, measured peak CPU/memory/disk use, completion classification,
+and infrastructure outcomes such as OOM, timeout, retry, or Host loss. Observed
+measurements remain distinct from requested values and model predictions.
+
+The adaptive advisor may use bounded, sanitized summaries of comparable prior
+runs to estimate fit and rank already eligible Hosts. It may improve those
+summaries as more runs complete, but it is advisory rather than a self-modifying
+scheduler: versioned code owns feature extraction and evaluation, the ordinary
+eligibility and Host capacity gates remain final, and Manual mode remains
+available. Raw source, secrets, protected inputs, terminal content, and artifact
+contents are not placement features or model inputs. This history is a future
+direction, not a Phase 1 activation dependency.
 
 The dashboard normally disables a Host whose active limit is reached and
 explains why. An explicit “queue on this Host” action may accept work for later.

@@ -31,7 +31,7 @@ func main() {
 
 func run(arguments []string) error {
 	if len(arguments) == 0 {
-		return errors.New("usage: nartctl-host <version|serve|status>")
+		return errors.New("usage: nartctl-host <version|serve|status|doctor|inventory>")
 	}
 	switch arguments[0] {
 	case "version":
@@ -40,6 +40,10 @@ func run(arguments []string) error {
 		return runServe(arguments[1:])
 	case "status":
 		return runStatus(arguments[1:])
+	case "doctor":
+		return runDoctor(arguments[1:])
+	case "inventory":
+		return runInventory(arguments[1:])
 	default:
 		return fmt.Errorf("unknown nartctl-host command %q", arguments[0])
 	}
@@ -76,15 +80,20 @@ func runServe(arguments []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("serve accepts no positional arguments")
 	}
-	if err := validateConfigFile(*configPath); err != nil {
+	config, err := host.LoadConfig(*configPath)
+	if err != nil {
 		return err
 	}
+	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	inventory := host.NewInspector().Inspect(inspectionCtx, config)
+	inspectionCancel()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return (host.Service{
 		Build:           currentBuild(),
 		ProtocolVersion: protocol.Version,
 		SocketPath:      *socketPath,
+		Ready:           func() bool { return inventory.Ready },
 	}).Serve(ctx)
 }
 
@@ -115,6 +124,81 @@ func runStatus(arguments []string) error {
 	return nil
 }
 
+func runDoctor(arguments []string) error {
+	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	jsonOutput := flags.Bool("json", false, "write stable JSON output")
+	configPath := flags.String("config", "/etc/nartctl/host.yaml", "installed Host configuration")
+	timeout := flags.Duration("timeout", 15*time.Second, "diagnostic deadline")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("doctor accepts no positional arguments")
+	}
+	if *timeout <= 0 {
+		return errors.New("doctor timeout must be positive")
+	}
+	config, err := host.LoadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	report := host.NewInspector().Inspect(ctx, config).Doctor()
+	if *jsonOutput {
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			return err
+		}
+	} else {
+		for _, check := range report.Checks {
+			fmt.Printf("%s %s required=%t %s\n", check.Readiness, check.Name, check.Required, check.Detail)
+		}
+		fmt.Printf("healthy=%t\n", report.Healthy)
+	}
+	if !report.Healthy {
+		return errors.New("Host doctor found unavailable checks")
+	}
+	return nil
+}
+
+func runInventory(arguments []string) error {
+	flags := flag.NewFlagSet("inventory", flag.ContinueOnError)
+	jsonOutput := flags.Bool("json", false, "write stable JSON output")
+	configPath := flags.String("config", "/etc/nartctl/host.yaml", "installed Host configuration")
+	timeout := flags.Duration("timeout", 15*time.Second, "inventory deadline")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("inventory accepts no positional arguments")
+	}
+	if *timeout <= 0 {
+		return errors.New("inventory timeout must be positive")
+	}
+	config, err := host.LoadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	inventory := host.NewInspector().Inspect(ctx, config)
+	if *jsonOutput {
+		return json.NewEncoder(os.Stdout).Encode(inventory)
+	}
+	fmt.Printf("%s %s ready=%t runner=%s platform=%s\n", inventory.Name, inventory.OS+"/"+inventory.Arch, inventory.Ready, inventory.Runner, inventory.Platform)
+	fmt.Printf("capacity logical_cpus=%d memory_bytes=%d max_vms=%d max_allocated_vcpus=%d max_allocated_memory_mib=%d\n",
+		inventory.Capacity.LogicalCPUs,
+		inventory.Capacity.TotalMemoryBytes,
+		inventory.Capacity.Limits.MaxVMs,
+		inventory.Capacity.Limits.MaxAllocatedVCPUs,
+		inventory.Capacity.Limits.MaxAllocatedMemoryMiB,
+	)
+	fmt.Printf("storage free_bytes=%d total_bytes=%d pressure=%s\n", inventory.Storage.FreeBytes, inventory.Storage.TotalBytes, inventory.Storage.Pressure)
+	fmt.Printf("kvm=%s firecracker=%s jailer=%s\n", inventory.Dependencies.KVM.Readiness, inventory.Dependencies.Firecracker.Readiness, inventory.Dependencies.Jailer.Readiness)
+	fmt.Printf("git_ssh=%s name=%s fingerprint=%s\n", inventory.GitSSHIdentity.Readiness, inventory.GitSSHIdentity.DisplayName, inventory.GitSSHIdentity.PublicKeyFingerprint)
+	return nil
+}
+
 func currentBuild() host.BuildInfo {
 	return host.BuildInfo{
 		Name:      "nartctl-host",
@@ -124,19 +208,4 @@ func currentBuild() host.BuildInfo {
 		OS:        runtime.GOOS,
 		Arch:      runtime.GOARCH,
 	}
-}
-
-func validateConfigFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("open Host configuration %q: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("Host configuration %q is not a regular file", path)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open Host configuration %q: %w", path, err)
-	}
-	return file.Close()
 }
