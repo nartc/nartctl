@@ -1,0 +1,1325 @@
+# Nartctl technology stack and repository contract
+
+- **Status:** canonical companion to `NARTCTL_ARCHITECTURE.md`
+- **Date:** 2026-08-04
+- **Scope:** implementation stack, repository layout, developer tooling, and
+  local bootstrap
+- **Product and CLI name:** `nartctl`
+
+This document turns the component boundaries in `NARTCTL_ARCHITECTURE.md` into
+an implementation stack. The architecture document remains authoritative for
+product behavior, trust boundaries, lifecycle, and recovery semantics. This
+document is authoritative for how the repository is built and worked on.
+
+The planning documents are versioned with the implementation repository under
+`docs/`. Chau's local layout is:
+
+```text
+/Users/nartc/code/github/nartc/
+  nartctl/                     # implementation repository
+    docs/
+      NARTCTL_ARCHITECTURE.md  # architecture planning document
+      NARTCTL_TECH_STACK.md    # this repository contract
+  sandbox/                     # abandoned repository; research reference only
+```
+
+`nartctl/` starts as a new Git repository. It is not created inside, copied
+from, or layered onto the abandoned `sandbox/` repository. Both planning
+documents live in `nartctl/docs/` so architecture and implementation changes
+can be reviewed together.
+
+The implementation repository, its documented clone command, and Git
+submodules use SSH remotes. `mise install` installs tools and initializes the
+submodule, but it does not create or export Chau's SSH identity. Release
+publishing and exact-tag downloads use GitHub's HTTPS REST API through
+repository-owned code; GitHub CLI is not installed on any machine. This API
+transport is separate from repository Git transport.
+
+The same personal-project scope guardrail applies here: choose the smallest
+stack that reliably supports Chau's Controller, two physical Hosts, disposable
+Guests, CLI, and private dashboard. Do not add platform engineering for an
+imagined public product. m2 and tower are manually prepared, known machines;
+their local SSH keys, Tailscale identity, VMM/networking dependencies, storage,
+and service configuration are prerequisites that nartctl checks rather than a
+fleet-provisioning problem the application must solve.
+
+## 1. Settled stack
+
+| Area | Decision |
+| --- | --- |
+| JavaScript runtime | Node.js 24 LTS, ESM only |
+| TypeScript | TypeScript 7, strict mode, using its native `tsc` and LSP |
+| Package manager | pnpm 11 with a committed lockfile |
+| JS workspace | `pnpm-workspace.yaml`; no Nx, Turborepo, or other monorepo orchestrator |
+| Controller and CLI | Effect v4 beta, following the locally committed Effect skills |
+| Dashboard | Independently deployable Solid/Vite static app with TanStack's Solid adapters, Kobalte, CSS Modules and CSS variables |
+| Host and Guest agents | Go 1.26, one Go module, standard library first |
+| Controller database | SQLite through Effect SQL's Node SQLite integration |
+| Host database | SQLite through `modernc.org/sqlite`, with no CGO dependency |
+| Wire format | Versioned JSON validated by Effect Schema and Go decoders, with shared conformance fixtures |
+| Optional telemetry | Effect OpenTelemetry integration exporting redacted logs, spans, and metrics through OTLP |
+| JS/TS source quality | Biome 2 for formatting, import organization, and its built-in recommended lint rules; no Prettier or ESLint |
+| Tests | TypeScript typechecking, Vitest, `@effect/vitest`, Solid Testing Library, MSW, Playwright, and Go's standard test tooling; no module mocking |
+| Tool manager and task entrypoint | `mise` with committed `mise.toml` and `mise.lock` |
+| CI | The same `mise install` and `mise run check` path used locally |
+| Release distribution | Immutable GitHub Releases with platform-specific assets; repository-owned Node code verifies exact REST metadata and SHA-256 digests, then installs locally or over SSH |
+
+Version entries in manifests use the selected release line. Exact resolved
+versions and integrity data belong in `mise.lock`, `pnpm-lock.yaml`, and
+`go.sum`. Node 24 is deliberately retained even while a newer Current release
+exists because 24 is an LTS line. Go 1.26 is the current stable Go line as of
+this decision.
+
+## 2. TypeScript and Effect
+
+### Effect version
+
+Nartctl starts directly on **Effect v4 beta**. It does not start on Effect v3
+and schedule an immediate migration. The upstream `effect-ts` skill currently
+requires `effect@beta`; it also requires every `@effect/*` package to be kept on
+aligned versions. pnpm catalogs enforce that rule in one place, and the pnpm
+lockfile pins the exact prerelease resolved by the repository.
+
+The initial direct Effect package set should be no larger than:
+
+- `effect@beta`;
+- `@effect/platform-node@beta`;
+- `@effect/sql-sqlite-node@beta`;
+- `@effect/vitest@beta`;
+- `@effect/platform-browser@beta` only where the dashboard client needs it;
+- `@effect/opentelemetry@beta` when OTLP export is configured or tested.
+
+Do not add parallel libraries for concerns Effect already owns. In particular,
+do not add Zod, tRPC, a second dependency-injection container, RxJS, a retry
+library, a promise queue, or a second structured logger.
+
+Because v4 is a beta dependency, an Effect upgrade is an intentional change:
+
+1. update the aligned pnpm catalog entries together;
+2. refresh the local Effect skills in a separate, reviewable diff if needed;
+3. run all TypeScript tests and TypeScript/Go protocol fixtures;
+4. commit the resulting lockfile changes;
+5. record a short migration note when an API-level change is required.
+
+When Effect v4 becomes stable, switch the catalog from `beta` to the stable v4
+range in one repository-wide change. No source compatibility with v3 is a goal.
+
+### TypeScript version
+
+Use the stable **TypeScript 7** release line from the standard `typescript`
+package. Its native `tsc` is the only TypeScript compiler used by local
+development, CI, and production builds. Do not install
+`@typescript/typescript6`, an npm alias to TypeScript 6, or the obsolete
+`@typescript/native-preview` package beside it.
+
+TypeScript 7.0 intentionally has no programmatic compiler API. Nartctl therefore
+does not adopt tooling that requires the old JavaScript compiler API:
+
+- no typescript-eslint;
+- no `prettier-plugin-organize-imports`;
+- no source-policy test built on the TypeScript compiler API;
+- no Effect or editor language-service plugin that requires the TypeScript 6
+  API.
+
+Biome parses, formats, organizes imports, and analyzes source independently of
+the TypeScript compiler API. The Effect skills remain normative repository
+guidance even when an optional Effect editor plugin cannot run on TypeScript 7.
+The TypeScript 7 LSP owns editor type diagnostics; Biome's LSP owns formatting
+and Biome diagnostics.
+
+All TypeScript configs extend one root `tsconfig.base.json` with at least:
+
+- `strict: true`;
+- `noUncheckedIndexedAccess: true`;
+- `exactOptionalPropertyTypes: true`;
+- `verbatimModuleSyntax: true`;
+- `noUncheckedSideEffectImports: true`;
+- explicit `rootDir` and `types` values in each leaf config;
+- `nodenext` module resolution for Node applications and `bundler` module
+  resolution for the Solid/Vite application;
+- no JavaScript output during ordinary typechecking.
+
+Production Node output is ESM. Do not introduce CommonJS packages inside the
+workspace.
+
+### Effect architecture rules
+
+The Effect skills are normative coding guidance for all Controller, shared
+domain, API-client, and CLI code. The important repository-level consequences
+are:
+
+- external values are decoded through Effect Schema at the boundary;
+- domain IDs and durable records use named schemas and branded types;
+- expected failures are typed errors, not thrown strings;
+- services are expressed with Context and composed once with Layers at process
+  boundaries;
+- business workflows use `Effect.fn`;
+- fibers, Streams, Queues, Schedules, retries, and Scopes remain visible in the
+  domain code rather than being hidden behind home-grown promise helpers;
+- Effect SQL owns Controller persistence and migrations; do not place Drizzle,
+  Prisma, or Kysely beside it;
+- tests use `@effect/vitest`, fake clocks, and test Layers rather than sleeps or
+  global mocks;
+- `any`, unsafe casts, namespaces, and undecoded external data are not accepted
+  escape hatches.
+
+The outermost `main` file for each Node process constructs the complete Layer,
+runs the Effect runtime, maps typed failures to stable exit behavior, and owns
+shutdown. Calls to `Effect.runPromise` or equivalent runtime entrypoints do not
+appear throughout application code.
+
+## 3. Component choices
+
+### Controller
+
+The Controller is a Node 24 Effect application. It uses:
+
+- Effect's Node platform for filesystem, process, networking, HTTP, and signal
+  integration;
+- Effect Schema for configuration, API payloads, durable record boundaries,
+  and versioned wire messages;
+- Effect SQL with the Node SQLite implementation for the Controller database;
+- SQLite migrations checked into the Controller package as ordered SQL files;
+- Effect structured logs, spans, and metrics, with optional OTLP export through
+  `@effect/opentelemetry`;
+- Effect HTTP primitives for the dashboard/CLI API and an optional static
+  dashboard mount;
+- server-sent events for ordinary one-way status/event streams;
+- WebSockets only for bidirectional Host sessions and interactive terminal
+  streams.
+
+Environment and Template revisions are ordinary Effect Schema domain records
+stored through the Controller's Effect SQL layer. Templates are owner-authored
+data with typed materializer/configuration references, not dynamically loaded
+third-party code. Dashboard and CLI create immutable revisions and duplicate
+Templates through the same typed Controller API.
+
+Model LLM placement behind an Effect `PlacementAdvisor` service. Its input is a
+schema-decoded instruction plus sanitized candidates produced by the ordinary
+eligibility service; its output is a schema-decoded ranking/explanation that is
+checked against those candidate IDs again. The production Layer uses Effect's
+HTTP client and a Controller-only 1Password credential reference. Do not add a
+provider SDK until a required API cannot be expressed cleanly through that
+boundary. A disabled/unavailable Layer returns deterministic placement rather
+than blocking manual work.
+
+Compose optional telemetry once at the Controller process boundary. The OTLP
+Layer receives decoded endpoint, transport, service attributes, and any header
+reference resolved only on M5. It exports redacted structured signals with
+bounded queues and non-blocking failure behavior. Local logs and durable state
+remain authoritative; nartctl does not require or install a collector through
+`mise install`. This optional integration is retained because Chau wants it for
+personal debugging and observability experimentation across Controller/Host
+workflows, not because runtime correctness depends on external telemetry.
+
+Use SQLite directly through Effect SQL resolvers and explicit queries. Nartctl's
+state machine and fencing rules are important enough to keep the transaction
+boundaries visible. An ORM would add another model without removing that work.
+
+The Controller is an API application and has no source dependency on the
+dashboard application. For the default deployment, a small outer-layer adapter
+serves the configured built Solid directory (`dist/dashboard` in the release
+layout) through the Controller's Tailscale Serve origin. The Node HTTP listener
+binds to loopback; Tailscale Serve owns private HTTPS and verified user identity.
+If no static directory is configured, the Controller runs API-only and the same
+dashboard build may be served by a separate static server. Chau explicitly
+wants that independent deployment option; same-origin remains the ordinary
+installation and no public dashboard-hosting system is implied.
+
+Model request admission as a small Effect `RequestIdentity` service with explicit
+Layers:
+
+- the production Serve Layer accepts `Tailscale-User-Login` only when the HTTP
+  peer is loopback, compares it with the configured owner login, and rejects
+  missing or different identities;
+- the local-development Layer accepts only loopback; the closed production
+  configuration schema has no development-admission variant, so decoding a
+  production config cannot select it;
+- tests provide typed Layers rather than replacing HTTP or identity modules.
+
+The direct-tailnet Host-session listener is separate from the loopback user API
+listener and continues to verify enrolled stable node/device IDs. Do not install
+an OAuth/OIDC framework, session store, cookie middleware, CSRF-token package,
+or dashboard API-key package. The CLI and dashboard send no `Authorization`
+header or application credential. Tailscale grants are deployment configuration,
+while `RequestIdentity` is the application's defense against a misrouted or
+wrong-owner request.
+
+The Controller configuration contains an exact `allowedDashboardOrigins` list.
+Its HTTP middleware implements narrow non-credentialed CORS only for those
+origins and never emits `Access-Control-Allow-Credentials`. Browser mutation
+handlers require a non-safe method, `Content-Type: application/json`, and an
+exact non-null Origin; browser fetch-metadata without Origin is rejected. A CLI
+request may omit Origin only after trusted Tailscale or loopback admission, and
+safe reads never mutate. Any dashboard-origin WebSocket endpoint checks the same
+allowlist. The isolated terminal gateway retains its separate origin/capability
+policy. The list includes the Controller origin for Controller-served hosting
+and may include another explicitly trusted private dashboard origin; it never
+includes preview, artifact, or terminal origins.
+Preview, artifact, and browser-terminal bytes never pass through Solid rendering
+as trusted content.
+
+### CLI
+
+`nartctl` is a Node 24 Effect application sharing domain schemas and a typed
+Controller client with the dashboard. Use Effect's CLI facilities while they
+fit the v4 package surface; keep the command model behind a small local adapter
+because the v4 CLI surface is currently marked unstable.
+
+The CLI has no direct database access and does not import Controller service
+implementations. It calls the Controller API, prints human output by default,
+and has schema-stable JSON output plus documented exit codes for agents.
+Production calls use the private Tailscale Serve URL; a CLI on M5 may instead use
+the trusted loopback endpoint. Neither mode needs a token, cookie, login, or
+`Authorization` header.
+
+The installed M5 CLI is a release entrypoint, not a pnpm global link to the
+development checkout. `--repo <path>` uses real Git commands to resolve the
+repository root, SSH origin, HEAD/base commit, tracked diff, and explicit
+selected files. It schema-validates `ssh://...` and scp-like `user@host:path`
+forms, preserves the URL, never rewrites it to HTTPS, and reports an actionable
+error for an HTTPS origin. Ignored and untracked files are excluded unless
+individually selected;
+Template-declared private inputs remain a separate protected path. The CLI can
+also decode a complete WorkOrder request from stdin through Effect Schema.
+
+In `--json` mode, stdout is machine-only schema-versioned output, stderr owns
+diagnostics/progress, and every failure category maps to a stable exit code. This
+is the Pi/agent contract; Ocean does not install an `@nartctl/*` dependency or
+load nartctl through its own Node/pnpm environment.
+
+### Dashboard
+
+Use a client-rendered **Solid + Vite** application, not SolidStart. The private
+dashboard does not need SSR, server functions, an additional Nitro server, or a
+second backend runtime: Tailscale and the Controller already own request
+admission, routing to untrusted-output origins, persistence, and APIs.
+
+Dashboard choices:
+
+- `solid-js` for UI and local reactivity;
+- `vite` plus `vite-plugin-solid` for development and production assets;
+- `@tanstack/solid-router` plus `@tanstack/router-plugin` for generated,
+  file-based, type-safe routes and search params;
+- `@tanstack/solid-query` for all Controller-backed server state and mutations;
+- `@tanstack/solid-form` for forms and field state;
+- `@tanstack/solid-table` for Hosts, WorkOrders, artifacts, and recovery data
+  grids;
+- `@tanstack/solid-virtual` for long event, log, artifact, and history lists;
+- `@tanstack/solid-store` for client state shared across feature or route
+  boundaries;
+- `@tanstack/solid-pacer` for UI debouncing and throttling;
+- `@kobalte/core` for accessible unstyled primitives such as dialogs, menus,
+  tabs, tooltips, and comboboxes;
+- CSS Modules plus a small global token file of CSS custom properties;
+- `lucide-solid` for icons;
+- the shared Controller client and schemas for remote data, with
+  non-credentialed requests to the runtime-configured Controller base URL;
+- native EventSource behavior behind a small typed client service.
+
+The static build loads `/nartctl-config.json` from its own origin before
+rendering. An Effect Schema accepts a relative or absolute `controllerBaseUrl`,
+resolves it against the dashboard URL, and rejects invalid or non-HTTPS remote
+origins outside local development. The file contains no token, session, secret,
+or environment value. A relative URL selects same-origin mode; an absolute URL
+selects a separately hosted Controller. The static server's CSP permits
+`connect-src` only to the resolved Controller origin; separately reviewed
+`img-src`/`media-src`/`frame-src` directives cover the narrow isolated-origin
+content allowed by the architecture.
+
+The dashboard client always uses its configured base URL rather than assuming
+`location.origin`. Cross-origin fetches use `credentials: "omit"`; EventSource
+keeps `withCredentials` false; neither transport adds an `Authorization` header
+or API token. Any future dashboard-origin WebSocket uses the same configured
+Controller origin and exact Origin validation; the browser terminal remains a
+separate application and security boundary. A public static host is outside the
+baseline because adding it to the allowlist delegates dashboard authority to the
+code it serves, not because the Controller depends on same-site cookies.
+
+TanStack is the default for a dashboard concern when TanStack provides a
+maintained first-party Solid adapter. This is a preference for the TanStack
+implementation of a concern nartctl actually has, not permission to install
+unused TanStack packages.
+
+| Dashboard concern | Owner and boundary |
+| --- | --- |
+| Navigation and URL state | TanStack Router owns routes, loaders, validated search params, preloading, and route-level error/pending boundaries. Use its Vite plugin to generate `routeTree.gen.ts`; never hand-edit that generated file. |
+| Controller reads and writes | TanStack Query owns fetch lifecycles, caching, invalidation, retries, mutation state, and optimistic updates. Query functions call the real shared Controller client and decode responses through the shared schemas. |
+| Live Controller events | The typed EventSource service feeds TanStack Query with targeted cache updates or invalidations. Do not create a second live-data store that mirrors the query cache. |
+| Forms | TanStack Form owns field state, validation timing, submission state, and accessible error association. The submitted value still crosses a shared Effect Schema boundary before becoming a Controller request. |
+| Data grids | TanStack Table owns sorting, filtering, selection, pagination, and column state. It remains headless; semantic HTML and Kobalte own rendering and interaction primitives. |
+| Long lists | TanStack Virtual owns windowing for event history, logs, and large lists. It does not wrap the browser terminal; the terminal implementation owns its own viewport. |
+| Cross-feature client state | TanStack Store owns durable-in-session UI preferences or selections shared across routes. It never duplicates Controller data held by TanStack Query. |
+| Component-local state | Solid signals and memos remain appropriate for state whose lifetime and audience are one component subtree. Do not promote a disclosure toggle or DOM measurement into a global store. |
+| Pacing | TanStack Pacer owns debounced filters/search and throttled rendering of bursty UI updates. Controller retries, queues, and concurrency remain Effect responsibilities. |
+| Accessible widgets | Kobalte owns unstyled widget behavior; TanStack's headless data/state libraries do not replace it. |
+
+TanStack Router is used as a client-side SPA router; TanStack Start is not used.
+The private dashboard does not benefit from adding SSR, server functions, or a
+second full-stack runtime beside the Controller. TanStack Router and Query
+devtools may be included through their Solid packages, but only in development
+builds.
+
+Environment and Template management are normal dashboard features, not a second
+admin application. TanStack Router owns their routes, Query owns revision lists
+and create/duplicate mutations, Form owns the editors, and Table owns revision
+history where a table is useful. The shared Effect Schemas validate the final
+request before the Controller creates an immutable revision. Template forms keep
+the SSH remote, allowed Git hosts, pinned host keys, and Prepare/runtime Git
+requirements explicit. They do not accept a key source. Placement shows the
+selected Host's Git identity display name, public fingerprint, and unlock
+readiness without displaying Host-local paths or private-key bytes.
+
+The Start work route exposes Manual and Assisted modes. Assisted mode calls the
+real Controller placement endpoint through TanStack Query, renders explanations
+without treating them as authority, and feeds the selected proposal into the
+same TanStack Form review/submission path as Manual mode.
+
+Do not add Tailwind or a themed component suite. Accessibility and usable
+iPhone layouts are testable requirements, not a reason to import a large design
+system.
+
+### Host and Guest agents
+
+Use one Go 1.26 module for both binaries:
+
+- `cmd/nartctl-host` builds the physical Host agent and its local diagnostic
+  subcommands;
+- `cmd/nartctl-guest` builds the Guest PID 1/supervisor;
+- `internal/host` and `internal/guest` contain component-specific code;
+- `internal/protocol` contains Go representations of versioned wire contracts;
+- `internal/runner/firecracker` and `internal/runner/vfkit` contain runner
+  implementations behind the narrow interface defined by the architecture.
+
+Prefer the Go standard library. The approved baseline additions are:
+
+- `modernc.org/sqlite` for Host-local state so release binaries do not gain a
+  CGO toolchain dependency;
+- `github.com/coder/websocket` for standards-compliant Host WebSocket sessions;
+- `golang.org/x/crypto/ssh` and `golang.org/x/crypto/ssh/agent` for the
+  Host-local identity loader, subject-scoped agent-protocol relay, and loopback
+  SSH fixtures;
+- `golang.org/x/sys` where OS process, lock, or networking operations require it;
+- `gopkg.in/yaml.v3` for deliberately installed Host configuration;
+- `github.com/google/go-cmp` in tests when structural comparisons improve
+  failures.
+
+Use `log/slog`, `context`, `os/exec`, `net`, `net/http`, and `encoding/json`
+before adding wrappers. VMMs and networking helpers remain supervised native
+processes; do not embed Docker, Kubernetes, gRPC, or a Go web framework.
+
+Each Host configures its own Git SSH identity independently: m2 selects m2's
+GitHub key and tower selects tower's. `keyFile` mode loads a dedicated local key
+and verifies its configured public fingerprint; `agent` mode connects to a
+Host-local agent and filters it to exactly the configured fingerprint rather
+than forwarding all of its identities. This configuration and key material do
+not enter the Controller database, Template, WorkOrder envelope, or 1Password
+input pipeline. A missing, locked, or mismatched identity is Host readiness
+`needs-ssh-unlock`, not a reason to fall back to HTTPS.
+
+For each Sandbox epoch or Prepare attempt, the Host creates a bounded relay
+backed by that configured identity and serves agent-protocol messages only for
+the current subject/epoch.
+The Guest agent exposes `/run/nartctl/ssh-agent.sock`, relays bytes over the
+authenticated Host channel, and sets `SSH_AUTH_SOCK` for repository and harness
+processes. Neither binary writes the private key into the Guest or prepared
+image. Template-provided pinned `known_hosts` data configures OpenSSH inside the
+Guest; Git and the OpenSSH client are Environment image prerequisites, not tools
+installed on the physical Host by nartctl.
+
+`nartctl-host` uses the standard library's subcommand/flag handling for this
+small local surface:
+
+```text
+nartctl-host version
+nartctl-host status [--json]
+nartctl-host doctor [--json]
+nartctl-host inventory [--json]
+```
+
+The service mode and diagnostic commands share typed read-only inspection code.
+Diagnostics open Host configuration, SQLite, filesystem, and process state
+without taking lifecycle ownership or writing reconciliation records. Human
+output is the default; `--json` has a versioned schema, stdout-only data,
+stderr-only diagnostics, and stable exit codes. Permission-denied or locked
+database state is reported honestly rather than bypassed; resolved secrets,
+protected input bytes, logs, and artifact contents are never serialized by these
+inventory commands.
+
+Do not install the Node `nartctl` Controller CLI on m2 or tower. Host diagnostics
+do not call the Controller API, submit/cancel work, change cordon/enrollment,
+prune/destroy data, or expose arbitrary process execution. Any future mutating
+local recovery command requires its own architecture decision and explicit
+failure/rollback contract.
+
+### Prepared-image storage
+
+Prepared Template images are implemented by the Go Host agent as immutable
+private cache entries, not GitHub Release assets. Ocean is the first demanding
+consumer, not a special storage type. A representative Host layout is:
+
+```text
+<dataDir>/
+  images/<compatibility-key>/<prepared-image-id>/
+    disk.raw
+    manifest.json
+  sandboxes/<sandbox-id>/
+    disk.raw
+```
+
+`<compatibility-key>` is the exact tuple specified by the architecture's image
+preparation section, including the Environment revision. This document does not
+define a shorter competing key.
+
+Host SQLite indexes candidates, qualification, preference, pinning, and pruning;
+the manifest and disk remain ordinary files. `manifest.json` is strictly decoded
+and records the compatibility inputs, warm repository commit, Prepare-input
+digest, full disk digest, hygiene evidence, and build metadata. Publishing uses
+temporary-file-plus-fsync-plus-rename, and a preferred candidate changes only
+after the complete manifest and disk are durable.
+
+`ImageDiskBackend.clone` produces a standalone full copy or filesystem clone for
+each Sandbox. The Guest source materializer then imports the WorkOrder's commit
+or git bundle, applies its tracked patch/selected files, and runs Init dependency
+reconciliation. Refreshing the warm image is therefore a cache optimization;
+changing Environment, Template, base-image, Guest, architecture, or platform
+compatibility still forces a new Prepare build.
+
+Prepared-image manifests record only the Template Git transport and pinned
+host-key configuration digests needed for compatibility and hygiene. The Host
+identity fingerprint may appear in build audit metadata, but it is not an image
+compatibility input because no identity material is published. The private key,
+live agent socket, and signer state are forbidden prepared-image contents.
+
+### Protocol
+
+Start with explicit, bounded, versioned JSON envelopes. This keeps the Effect
+Controller and Go agents interoperable while the protocol is still changing.
+Every message has a maximum encoded size, a protocol version, and closed
+decoding for security- or lifecycle-critical tagged unions.
+
+The source of truth is not generated TypeScript or generated Go. It is:
+
+1. the semantic protocol documented in
+   [`NARTCTL_ARCHITECTURE.md`](./NARTCTL_ARCHITECTURE.md);
+2. Effect Schemas in `packages/protocol`;
+3. corresponding Go types and strict decoders in `internal/protocol`;
+4. committed valid and invalid JSON fixtures exercised by both test suites.
+
+Do not add protobuf until profiling or protocol-evolution evidence shows that
+JSON plus fixtures is inadequate. Dashboard-only APIs may use Effect-native
+typed clients, but Host/Guest protocols cannot depend on TypeScript-only runtime
+metadata.
+
+## 4. Filesystem and repository layout
+
+The new implementation repository at
+`/Users/nartc/code/github/nartc/nartctl` should start with this shape:
+
+```text
+nartctl/
+  .github/
+    workflows/
+      ci.yml
+      release.yml
+  .agents/
+    skills/
+      effect-ts/
+      effect-v3-to-v4/
+  .repos/
+    effect/                    # pinned Effect Git submodule
+  apps/
+    cli/
+    controller/
+    dashboard/
+      test/
+        msw/                    # dashboard request handlers and server
+  packages/
+    controller-client/
+    domain/
+    protocol/
+  cmd/
+    nartctl-guest/
+    nartctl-host/
+  internal/
+    guest/
+    host/
+    protocol/
+    runner/
+      firecracker/
+      vfkit/
+  protocol-fixtures/
+  tooling/
+    biome/
+      no-module-mocking.grit
+  docs/
+    NARTCTL_ARCHITECTURE.md
+    NARTCTL_TECH_STACK.md
+  .gitignore
+  .gitmodules
+  AGENTS.md
+  README.md
+  biome.json
+  go.mod
+  go.sum
+  mise.lock
+  mise.toml
+  package.json
+  pnpm-lock.yaml
+  pnpm-workspace.yaml
+  tsconfig.base.json
+```
+
+The two nartctl planning documents are authoritative files under `docs/`.
+`README.md` contains the concise clone, `mise install`, development, check, and
+build instructions needed by the implementation repository; it links to rather
+than duplicates the architecture specifications.
+
+Workspace package names use the private `@nartctl/*` scope. All workspace
+packages have `"private": true`; nartctl is not being structured for npm
+publication. Use pnpm's `workspace:*` protocol for all internal dependencies.
+
+Dependency direction is one-way:
+
+```text
+apps/controller -> packages/domain + packages/protocol
+apps/cli        -> packages/domain + packages/controller-client
+apps/dashboard  -> packages/domain + packages/controller-client
+controller-client -> packages/domain + packages/protocol
+protocol          -> packages/domain
+domain            -> Effect core only
+```
+
+`packages/domain` is pure and cannot import Node, browser, SQLite, HTTP, or an
+application package. Application packages are never imported by another
+application. Dashboard-only test utilities stay with the dashboard instead of
+creating a shared testing package before a second consumer exists.
+
+The Go module is intentionally at the repository root. There is one `go.mod`
+and no `go.work` until a second independently versioned Go module actually
+exists.
+
+## 5. pnpm workspace and dependency policy
+
+`pnpm-workspace.yaml` is both the package map and the central version catalog:
+
+```yaml
+packages:
+  - apps/*
+  - packages/*
+
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+strictDepBuilds: true
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+
+catalog:
+  effect: beta
+  # Matching @effect/* beta entries are declared together here.
+```
+
+The scaffold must replace the comment with the exact package names actually
+used; unused Effect packages are not preinstalled. The initial build-script
+allowlist covers the Node SQLite binding and Vite's build helper; remove an
+entry if the resolved graph does not contain it, and review any new entry before
+allowing it. The root package owns shared development dependencies such as
+TypeScript 7, `@biomejs/biome`, Vitest, MSW, and Playwright. The dashboard owns
+its Solid, TanStack, and Kobalte runtime dependencies. Shared runtime libraries
+use the catalog so their versions cannot drift between packages.
+
+Every TanStack adapter actually used by the dashboard has an explicit catalog
+entry. Packages on different TanStack release lines are not forced to share a
+version number. Any pre-1.0 or prerelease adapter is pinned to an exact catalog
+version and upgraded in a focused change with typecheck, Vitest, and Playwright
+verification; the lockfile remains the exact installation record. Do not add a
+TanStack package merely to make the catalog look complete.
+
+Repository policy:
+
+- commit `pnpm-lock.yaml`;
+- install with `pnpm install --frozen-lockfile` outside intentional dependency
+  updates;
+- use pnpm's build-script allowlist for native packages such as the selected
+  SQLite binding and for required build tools; never enable all dependency
+  scripts globally;
+- require packages to be at least one day old for new resolutions, with a
+  version-specific exception only when Chau intentionally needs a fresh release;
+- keep registry credentials URL-scoped and out of the repository;
+- do not use npm or Yarn to mutate package manifests or the lockfile. The
+  upstream-documented `npx skills` maintenance command is the narrow exception;
+  it updates committed skill files, not the dependency graph.
+
+pnpm is a repository tool installed by mise, not Corepack. `packageManager` in
+the root manifest records the expected pnpm release, while `mise.lock` supplies
+the exact executable used by local development and CI.
+
+## 6. Agent skills and local Effect source
+
+Install the complete [Effect-TS/skills](https://github.com/Effect-TS/skills)
+collection into the repository with its documented command:
+
+```sh
+npx skills add Effect-TS/skills
+```
+
+Commit the generated project-local skills under `.agents/skills`. The
+`effect-ts` skill is active guidance for this greenfield repository. The
+`effect-v3-to-v4` skill remains committed for provenance and future imported
+code, but it is not part of the greenfield implementation path. Skills are
+reviewed source files, not an install-time download, so two clones at the same
+nartctl commit give agents the same instructions.
+
+Skill updates are explicit maintenance changes: run the upstream installer,
+inspect the full skill diff, record the upstream commit in the update commit
+message, and merge it separately from behavioral application changes. Never
+silently refresh skills during `mise install`.
+
+The `effect-ts` skill also requires Effect source at `.repos/effect`. Track that
+path as a real Git submodule rather than an ignored clone or package lifecycle
+side effect:
+
+```ini
+[submodule ".repos/effect"]
+  path = .repos/effect
+  url = git@github.com:Effect-TS/effect.git
+  shallow = true
+```
+
+The root repository records a reviewed Effect commit as its gitlink. Do not set
+a moving submodule branch and do not ignore `.repos/effect`; `.gitignore` may
+ignore other ad hoc `.repos/*` research checkouts while explicitly retaining the
+Effect submodule. `mise install` runs `git submodule sync` followed by
+`git submodule update --init --recursive --depth 1` for this exact path, so a
+normal clone needs no separate `--recurse-submodules` instruction. Cloning with
+that flag remains harmless and makes bootstrap faster.
+
+Effect source updates are intentional standalone changes: update the submodule
+to a reviewed upstream commit, run the complete TypeScript gates, inspect the
+Effect gitlink diff, and commit that pointer. Bootstrap never runs `--remote`,
+checks out a branch, or advances an initialized submodule beyond the commit
+recorded by the parent repository.
+
+The checkout is research material for agents, not a build dependency. Runtime
+code imports only packages resolved through pnpm. The pnpm lockfile, not the
+submodule contents, determines application behavior.
+
+## 7. Biome and generated files
+
+Use one root `biome.json` and one lockfile-pinned `@biomejs/biome` 2.x
+development dependency. Biome owns formatting, import organization through its
+`organizeImports` assist action, and its built-in recommended lint rules for
+JavaScript, TypeScript, TSX, JSON/JSONC, and CSS.
+
+There is no Prettier, `prettier-plugin-organize-imports`, ESLint,
+typescript-eslint, Solid lint plugin, Effect lint plugin, or standalone
+JavaScript lint task. Biome's linter runs because it is already part of
+`biome check`/`biome ci`; keep it to the recommended rules plus the explicit
+no-module-mocking policy. Do not grow a hand-curated style-rule bureaucracy.
+
+The repository uses these two Biome modes:
+
+- `pnpm exec biome check --write .` applies formatting, safe fixes, and import
+  organization during development;
+- `pnpm exec biome ci .` performs the same formatter, linter, and assist checks
+  without writes in `mise run check` and CI.
+
+The checked-in GritQL plugin at
+`tooling/biome/no-module-mocking.grit` structurally rejects the forbidden
+Vitest/Jest module-replacement calls. Biome's `noRestrictedImports` rule rejects
+module-loader/proxy mocking packages. This is the only custom lint policy in the
+initial repository.
+
+Biome is not the typechecker and does not depend on TypeScript 7's compiler API.
+`tsc` remains authoritative for types. If the repository wants to use new
+TypeScript syntax that the pinned Biome parser does not yet understand, update
+Biome first or defer that syntax; do not restore Prettier, ESLint, or a
+TypeScript 6 sidecar.
+
+Biome does not currently format Markdown, YAML, or TOML. Keep those files
+human-readable and validate them with their owning tools; do not add a second
+general-purpose formatter just for them. Go source uses `goimports`, which
+includes `gofmt` behavior and maintains imports. Shell scripts stay small,
+portable, and behavior-tested without a separate shell linter.
+
+Generated files must live in an obviously named generated directory or contain
+a generated-file header. Biome and `goimports` either reproduce them
+deterministically or ignore them explicitly. Generated protocol artifacts never
+replace the cross-language fixtures as the compatibility gate.
+
+## 8. Testing stack
+
+### Required TypeScript verification
+
+Every TypeScript change has two independent required gates:
+
+1. `mise run typecheck` runs `tsc --noEmit` for every TypeScript workspace,
+   including test code. Vite and Vitest transpilation do not count as
+   typechecking.
+2. `mise run test:ts` runs the Vitest workspace once in deterministic CI mode.
+
+Both gates run in `mise run check`. A passing Vitest suite cannot compensate
+for a type error, and a passing typecheck cannot compensate for missing runtime
+behavior.
+
+### No module mocking
+
+Module mocking is prohibited across all TypeScript tests. In particular:
+
+- do not use `vi.mock`, `vi.doMock`, `vi.unmock`, `vi.resetModules`, Jest
+  equivalents, module-loader/proxy mocking packages, or import-cache tricks;
+- do not mutate or spy on exports of an imported module;
+- do not replace or spy on global `fetch` to test request behavior;
+- do not hide a module mock inside a shared test helper.
+
+Test through explicit application boundaries instead. Effect dependencies are
+provided as typed test Layers. Solid components are rendered with real Router,
+QueryClient, Form, Store, and Controller-client modules. Dashboard HTTP
+behavior is supplied at the network boundary by MSW.
+
+This rule is machine-enforced by Biome over all repository-owned JavaScript,
+TypeScript, and TSX files, excluding only generated and vendored files. The
+checked-in structural GritQL rule rejects forbidden module-mocking calls, and
+`noRestrictedImports` rejects module-loader/proxy packages. Vitest then exercises
+the real modules and explicit dependencies; no TypeScript 6 compiler API is
+installed merely to inspect test source.
+
+### TypeScript and Effect
+
+- Vitest is the only JavaScript/TypeScript unit-test runner.
+- Effect tests use `@effect/vitest`, TestClock, test Layers, and scoped resource
+  assertions.
+- Test services are real, typed implementations constructed with `Layer.succeed`
+  or `Layer.effect`; their use is dependency injection, not module replacement.
+- Placement tests provide typed `PlacementAdvisor` Layers for valid, malformed,
+  unavailable, and adversarial recommendations. They prove the service never
+  receives secret/protected-input values and the Controller rejects candidate
+  IDs outside its deterministic eligible set.
+- Telemetry tests run the real Effect OpenTelemetry integration against a local
+  loopback OTLP fixture, plus a typed unavailable-exporter Layer for failure
+  behavior. They verify redaction and bounded/non-blocking export without module
+  replacement or a globally installed collector.
+- Filesystem and SQLite integration tests use a fresh temporary data directory
+  and real SQLite unless the test is specifically about a domain service seam.
+- Controller tests bind to loopback on ephemeral ports.
+- Request-admission integration tests exercise the real HTTP middleware: a
+  trusted loopback Serve peer with the configured login succeeds; missing and
+  wrong logins fail; and a non-loopback peer cannot authenticate by spoofing a
+  Serve header.
+- Mutation tests reject null, missing, and unknown browser Origins, simple form
+  content types, and unsafe requests from output origins. They accept JSON from
+  an allowed browser Origin and accept a no-Origin CLI request only after trusted
+  Tailscale/loopback admission. GET and HEAD behavior is verified to be
+  side-effect free.
+- CLI integration tests spawn the real built executable in temporary Git
+  repositories. Fixtures cover root and worktree discovery, exact base commit,
+  tracked patches, explicit selected files, default ignored/untracked exclusion,
+  stdin schema decoding, JSON-only stdout, diagnostic-only stderr, and stable
+  exit codes.
+- Release-installer tests run the real Effect HTTP client and Node SHA-256 code
+  against a loopback GitHub-release API/asset fixture. They reject a wrong tag,
+  `immutable: false`, missing or malformed digest, wrong asset name/size,
+  truncated bytes, and digest mismatch before any install action. The Host path
+  uses a loopback SSH process fixture and temporary remote root to prove bounded
+  staging, atomic replacement, handshake failure rollback, and that no GitHub
+  token is passed to the remote side; it does not replace installer or SSH
+  modules.
+- No test relies on wall-clock sleeps for scheduling or retry behavior.
+
+### Solid
+
+- Use Vitest's `jsdom` environment and `@solidjs/testing-library` for focused
+  component and feature behavior.
+- Render the real application providers through one test render helper. Each
+  test receives a fresh TanStack QueryClient and Router history; Query retries
+  are disabled in tests and no cache instance leaks between tests.
+- Use `msw/node` in Vitest for every simulated dashboard HTTP request. Keep
+  reusable handlers in `apps/dashboard/test/msw`, start the server once, reset
+  per-test overrides after each test, and close it after the suite.
+- Configure MSW with `onUnhandledRequest: "error"`. An unexpected request is a
+  failed test, not an accidental trip to a real Controller.
+- MSW handlers model status codes, headers, delays, malformed payloads, network
+  failures, and success responses. They do not bypass the shared Controller
+  client, TanStack Query, or schema decoding.
+- Template authoring tests use the real Solid forms, TanStack Query mutations,
+  shared Controller client, and Effect Schemas against MSW handlers for create-
+  revision and duplicate endpoints. They assert immutable IDs/history rather
+  than replacing Template modules.
+- Template Git form tests use MSW to verify SSH origins, pinned host keys,
+  Prepare/runtime requirements, selected-Host identity readiness and scope
+  warnings, and the absence of key-source fields or private key material from
+  every dashboard request/response.
+- Assisted-placement component tests use the real Solid/TanStack path and MSW at
+  the Controller HTTP boundary. They cover explanations, manual edits, fallback,
+  and required confirmation; they do not mock the placement module.
+- Component tests run the shared client with both relative same-origin and
+  absolute cross-origin Controller base URLs. MSW assertions prove that cookies,
+  credentials, `Authorization`, and API-token headers are absent while exact
+  methods/URLs and runtime configuration decoding remain correct.
+- Use per-test MSW handler overrides for exceptional scenarios. Avoid catch-all
+  handlers that can make a wrong endpoint or method pass.
+- Streaming transport tests use an explicit injected transport service or a
+  real loopback server when transport semantics are under test; they never
+  replace an imported EventSource/WebSocket module.
+- Use Playwright with Chromium for dashboard routes, responsive layouts, origin
+  boundaries, streaming updates, and terminal safety fixtures. Run the complete
+  behavior suite against one real test Controller, then add focused deployment
+  fixtures proving Controller-served same-origin assets and a Vite/static server
+  on a separately allowed private origin both perform an admitted read,
+  mutation, and SSE connection without an application credential. Do not
+  duplicate the full UI suite merely to change the asset origin. Null/unknown
+  dashboard origins and every untrusted-output origin are rejected.
+  Browser-terminal WebSockets retain their separate capability/origin fixtures.
+  End-to-end tests use an explicit test `RequestIdentity` Layer and a fake runner
+  rather than MSW or module mocks.
+- A labelled M5 deployment smoke test calls the real Tailscale Serve URL and
+  proves Serve supplies the configured owner identity and the grant rejects a
+  non-permitted device. Generic CI does not pretend to test live tailnet policy.
+- Add WebKit only when the iPhone/Safari path exposes a concrete compatibility
+  issue; do not triple the browser matrix by default.
+
+### Go
+
+- Use the standard `testing` package, table tests, fuzz tests for decoders and
+  framing, and `go test -race` on supported development/CI targets.
+- Process-supervision tests use real child processes with deadlines and exact
+  cleanup assertions.
+- Runner unit tests use the fake seam; live Firecracker and vfkit tests retain
+  their explicit hardware labels and never masquerade as generic CI tests.
+- Prepared-image tests exercise durable publication, full-disk digest/manifest
+  mismatch, hygiene failure, preferred-candidate refresh, pruning, and survival
+  of standalone Sandbox clones after their prepared source is deleted. Live
+  platform tests prove exact WorkOrder source replaces the warm Ocean checkout
+  on both architectures.
+- SSH Git tests use generated keys and a real loopback SSH server. They prove
+  pinned-host-key enforcement, clone/fetch/push through the real Git/OpenSSH
+  client, one selected agent identity, no Guest/prepared-image key bytes, relay
+  teardown on fencing, recovery from Host-local key-file and filtered-agent
+  modes, fingerprint mismatch rejection, and `needs-ssh-unlock` when the selected
+  identity is unavailable after restart.
+- Host diagnostic tests run `version`, `status`, `doctor`, and `inventory`
+  against real temporary Host files/SQLite and supervised process fixtures with
+  no Controller. They verify stable JSON/stdout/stderr/exit behavior, permission
+  errors, and identical before/after state digests so a supposedly read-only
+  command cannot silently reconcile or repair.
+
+### Cross-language
+
+Both TypeScript and Go must accept every valid fixture and reject every invalid
+fixture in `protocol-fixtures`. Fixtures cover protocol versions, unknown tags,
+size bounds, IDs, fencing tokens, event gaps, execution epochs, SSH-agent stream
+binding, and forward/backward compatibility. A wire-contract change is
+incomplete until both suites pass in the same commit.
+
+## 9. The mise bootstrap contract
+
+The only prerequisites before cloning are:
+
+1. Git, which is necessarily already available to clone the repository;
+2. `mise` 2026.7.13 or newer;
+3. Chau's working SSH Git identity/agent for the implementation repository and
+   its SSH submodule;
+4. OS facilities that a user-level tool manager cannot create, such as macOS
+   Xcode Command Line Tools or Linux build essentials when a dependency truly
+   compiles locally.
+
+After cloning, this is the complete ordinary developer bootstrap:
+
+```sh
+mise install
+```
+
+On the first run, mise may ask the user to trust the repository's `mise.toml`
+before executing its hook. Accepting that repository-scoped trust prompt is part
+of the command, not a separate setup workflow.
+
+`mise install` must leave the checkout with:
+
+- Node 24;
+- pnpm 11;
+- Go 1.26;
+- `goimports`, `govulncheck`, and the SQLite CLI;
+- the TypeScript 7 compiler/LSP package and Biome 2 binary from the frozen pnpm
+  lockfile;
+- all pnpm dependencies from the frozen lockfile;
+- explicitly allowlisted native package builds completed;
+- the Playwright Chromium binary;
+- `.repos/effect` initialized at the exact gitlink commit recorded by the parent
+  repository;
+- every `mise run` task ready without global npm or Go package installs.
+
+The intended `mise.toml` shape is:
+
+```toml
+min_version = "2026.7.13"
+
+[settings]
+lockfile = true
+
+[tools]
+node = "24"
+pnpm = { version = "11", depends = ["node"] }
+go = "1.26"
+sqlite = "3"
+"go:golang.org/x/tools/cmd/goimports" = { version = "latest", depends = ["go"] }
+"go:golang.org/x/vuln/cmd/govulncheck" = { version = "latest", depends = ["go"] }
+
+[hooks]
+postinstall = { task = "bootstrap" }
+
+[tasks.bootstrap]
+description = "Install locked project dependencies and local research inputs"
+run = [
+  "git submodule sync -- .repos/effect",
+  "git submodule update --init --recursive --depth 1 -- .repos/effect",
+  "pnpm install --frozen-lockfile",
+  "pnpm exec playwright install chromium",
+]
+```
+
+Commit `mise.lock` so every loose release line above resolves to reviewed exact
+versions and download checksums. `latest` is acceptable only because the mise
+lockfile pins the two Go tools. Dependency-update work refreshes that lock
+deliberately.
+
+The postinstall hook runs even when all mise tools are already installed. Every
+bootstrap operation must therefore be idempotent. pnpm uses its lockfile and
+content-addressed store, Playwright skips an installed matching browser, and the
+Git submodule command leaves an already-correct Effect checkout at the parent
+repository's recorded commit.
+
+Real Host execution has additional machine-level prerequisites—Tailscale,
+1Password/age, KVM/Firecracker on tower, and vfkit/VZ networking on m2. Those
+belong to Host readiness and the architecture's deliberate machine setup. They
+are not hidden inside a developer bootstrap or installed onto arbitrary
+machines by `mise install`.
+
+## 10. Standard tasks
+
+Developers and CI call repository behavior through mise so shell activation is
+optional:
+
+| Task | Contract |
+| --- | --- |
+| `mise run dev` | Run Controller and Vite on separate loopback origins with the loopback-only development identity Layer and an explicit dev origin allowlist |
+| `mise run dev:controller` | Run only the Effect Controller watcher |
+| `mise run dev:dashboard` | Run only Vite using `nartctl-config.json` to address the dev Controller directly |
+| `mise run fix` | Apply Biome formatting, safe fixes, and import organization, then run goimports |
+| `mise run typecheck` | Typecheck every pnpm workspace package with TypeScript 7 |
+| `mise run test:ts` | Run the Vitest workspace, including Effect and Solid/MSW tests |
+| `mise run test` | Run deterministic Vitest, Go, and cross-language protocol tests |
+| `mise run test:e2e` | Run Playwright Chromium tests |
+| `mise run test:race` | Run the supported Go race suite |
+| `mise run check` | Run Biome CI, goimports verification, `go vet`, TypeScript 7 typecheck, tests, and protocol fixtures |
+| `mise run build` | Build Controller, CLI, dashboard assets, Host, and Guest |
+| `mise run release:build` | Build the complete tagged platform-asset matrix into `dist/release` without publishing |
+| `mise run release:verify` | Verify platform names, archive contents, embedded metadata, and clean-tree/tag consistency without publishing |
+| `mise run install:m5 -- vX.Y.Z` | Download, verify, and atomically install one exact Controller/CLI/dashboard release for M5 without activating services |
+| `mise run install:host -- <m2\|tower> vX.Y.Z` | On M5, download and verify exact Host/Guest assets, stage them over SSH, atomically install, restart, handshake, and retain rollback |
+| `mise run audit` | Run the selected JS dependency audit path and `govulncheck ./...` |
+
+Root pnpm scripts may provide the JavaScript portions behind these tasks, but
+the documented human/CI entrypoints are the mise tasks. There is no additional
+task runner.
+
+`mise run check` intentionally excludes Playwright and live hardware tests so
+the tight loop stays useful. CI adds `mise run test:e2e`; labelled physical
+machines run the Firecracker/vfkit gates from the architecture document.
+
+## 11. Build, releases, and local installation
+
+Use Vite only for the dashboard. Controller, CLI, and shared TypeScript packages
+compile with TypeScript to Node-compatible ESM; do not introduce a server
+bundler until deployment evidence requires one. Development uses `tsx watch`
+for the Node applications.
+
+`mise run build` produces:
+
+```text
+dist/
+  controller/                 # Node ESM and migrations
+  dashboard/                  # static Vite assets and runtime-config example
+  cli/                        # Node ESM CLI
+  bin/
+    nartctl-host-<os>-<arch>
+    nartctl-guest-linux-<arch>
+```
+
+Go builds use reproducible flags and inject only the nartctl version, Git commit,
+and build time required for diagnostics. Host and Guest binaries remain normal
+static Go executables. Do not package them through npm.
+
+### GitHub Release contract
+
+GitHub Actions publishes releases only from exact `vX.Y.Z` tags after
+`mise run check`, Playwright, and the supported build matrix pass. Enable GitHub
+release immutability for the repository. The workflow uploads and publishes the
+complete matrix once; it never edits an already published release.
+
+The initial asset matrix is:
+
+```text
+nartctl-controller_vX.Y.Z_darwin_arm64.tar.gz
+nartctl-host_vX.Y.Z_darwin_arm64
+nartctl-host_vX.Y.Z_linux_amd64
+nartctl-guest_vX.Y.Z_linux_arm64
+nartctl-guest_vX.Y.Z_linux_amd64
+```
+
+The Controller archive contains the Node production deployment, migrations,
+CLI, dashboard, and runtime-config example. The M5 installer downloads the
+native Host binary plus the Linux Guest binary matching each selected Host and
+stages them over SSH. Asset names and embedded
+OS/architecture/version/commit metadata must agree.
+
+There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
+Hosts. M5 receives the Effect CLI inside its Controller archive; m2 and tower
+receive `nartctl-host`, whose diagnostic subcommands require no Node runtime.
+
+Publishing is owned by the repository workflow. It calls GitHub's REST API with
+the workflow's ephemeral `GITHUB_TOKEN` and only the narrow release permissions;
+no `gh` executable is used locally, on the physical machines, or by the release
+script. Actions are pinned to reviewed commit SHAs. `mise run release:build` and
+`mise run release:verify` are non-publishing local gates; pushing the reviewed
+tag is the only release trigger.
+
+Repository-owned Node code shared by `install:m5` and `install:host` calls the
+GitHub REST endpoint for the exact release tag. Closed Effect Schemas require the
+requested `tag_name`, `immutable: true`, an exact asset name, expected size, and
+a nonempty `digest` in `sha256:<hex>` form. The installer downloads that asset
+over HTTPS, hashes the received bytes with Node's standard `crypto` module, and
+rejects any mismatch before unpacking or copying. It then validates embedded
+OS/architecture/version/commit metadata. There is no `latest` URL, floating
+release channel, startup self-update, unverified `curl | sh`, parallel checksum
+manifest, or separate provenance-verification system.
+
+`install:host` runs only on M5. After verification it copies the exact Host and
+Guest assets to a bounded staging path on the named, manually configured Host
+through `scp`, then invokes the narrow remote installation step through `ssh`.
+The remote step fsyncs and atomically replaces the files, restarts the service,
+waits for a compatible handshake, and retains the prior binaries for rollback.
+Neither Host needs Node, GitHub CLI, a downloader, or a GitHub release token.
+
+Public release downloads require no credential. If the repository is private,
+only the M5 installer receives a fine-grained token with read-only Contents
+access through M5's protected local configuration. It never receives a
+release-write credential, and no GitHub token is copied to m2 or tower. Configure
+the PAT for the `nartc` resource owner, select only the `nartctl` repository, set
+Repository permissions → Contents to read-only, and leave every other optional
+repository, organization, and account permission unset. GitHub's required
+metadata read is implicit. Store only its `op://` reference in M5 configuration;
+the installer resolves it at execution time and does not persist the literal in
+its install manifest or logs. If the repository is public, configure no PAT.
+
+GitHub Releases distribute nartctl-owned application output, not VM images or
+private runtime data. Environment platform variants pin their upstream base-image
+sources and digests. Prepared images, writable Sandbox disks, logs, and work
+artifacts remain Host-local; Firecracker, vfkit, Tailscale, and 1Password remain
+explicit machine prerequisites rather than repackaged assets.
+
+### M5 installed layout and agent entrypoint
+
+`mise run install:m5 -- vX.Y.Z` requires an explicit immutable tag, verifies the
+Controller archive like every other release asset, and installs it under:
+
+```text
+~/.local/share/nartctl/
+  releases/vX.Y.Z/
+    controller/
+    cli/
+    dashboard/
+    install-manifest.json
+  current -> releases/vX.Y.Z
+~/.local/bin/nartctl
+~/.config/nartctl/config.json
+```
+
+The installer resolves the repository's exact mise-managed Node 24 executable
+and writes its absolute path plus the versioned CLI entry file into the launcher.
+The launcher does not use `/usr/bin/env node`, pnpm global linking, the nartctl
+source checkout, or the caller's active mise configuration. This makes
+`nartctl` behave identically from the nartctl repository, the Ocean root, and any
+Ocean worktree. The installer checks that `~/.local/bin` is visible to the shell
+environment which launches Pi and reports an actionable setup error if it is not.
+
+This deliberately couples the installed Controller and CLI to that exact
+mise-managed Node executable on Chau's M5. The install manifest records its path
+and release tag. If `mise prune`, manual deletion, or toolchain cleanup removes
+it, the generated launcher exits with the missing path and instructs the owner
+to restore the nartctl checkout if needed, run `mise install`, and rerun
+`mise run install:m5 -- <installed-tag>`. The launcher never falls back to an
+ambient Node, and the release does not copy a second Node runtime into each
+versioned directory.
+
+The config file is non-secret and Effect-Schema decoded. Its baseline fields are
+the loopback Controller base URL plus optional default Template and Host
+preferences. An environment variable may select an alternate config file for an
+isolated test or development Controller, but individual authentication values
+are not configuration fields.
+
+Installation writes a new release directory, smoke-tests `nartctl --version`,
+and atomically switches `current`. Service installation/activation remains a
+separate explicit operator step. Rollback switches `current` to the retained
+previous release and restarts the Controller; Pi needs no reconfiguration.
+
+The default Controller static mount serves a generated `nartctl-config.json`
+whose Controller URL is relative. A separate static deployment copies only
+`dist/dashboard`, supplies its own non-secret `nartctl-config.json`, and sets the
+matching CSP; it does not require rebuilding the dashboard or copying Controller
+code. The Controller remains behind its Tailscale Serve URL and must already
+contain that exact dashboard origin in its allowlist before the split deployment
+is usable.
+
+The M5 Controller and CLI may use the Node runtime installed by mise. launchd
+configuration must call an absolute generated wrapper or `mise exec` with an
+explicit repository/config path; it must not depend on an interactive shell's
+PATH. Production installation and service activation are explicit operator
+tasks and are not side effects of `mise install`.
+
+## 12. Explicit non-choices
+
+The baseline does not include:
+
+- SolidStart, React, Next.js, or another frontend framework;
+- Tailwind or a themed component suite;
+- `@solidjs/router`, Redux, Zustand, or RxJS beside the selected TanStack/Solid
+  state stack;
+- Express, Fastify, Nest, tRPC, GraphQL, or a second Node server stack;
+- OAuth/OIDC, a login/session framework, Controller cookies, a CSRF-token
+  package, or a general frontend/CLI bearer token on top of Tailscale identity;
+- an alternate direct-tailnet owner API, per-device application credentials, or
+  read-only/RBAC roles beside the Serve/loopback admission model;
+- autonomous LLM dispatch, LLM access to secret/protected inputs, a public
+  Template marketplace/registry, or a dynamically loaded third-party Template
+  plugin system;
+- Prisma, Drizzle, Kysely, or a remote database;
+- protobuf/gRPC before JSON proves inadequate;
+- Nx, Turborepo, Bazel, Make, Just, Nix, asdf, or a devcontainer;
+- Docker as a dependency of Controller development or Host/Guest operation;
+- this does not prohibit Docker or containers used by repository workloads
+  inside a Guest; it prohibits making Docker the nartctl Controller, Host-agent,
+  Guest-agent, or VM-runner substrate;
+- a package registry, container registry, S3 bucket, custom update server, or
+  mutable `latest` download for nartctl Host/Guest distribution beside immutable
+  GitHub Releases;
+- GitHub CLI on M5, m2, tower, or as a repository tool; release publication and
+  verified installation use the REST API through repository-owned code;
+- a parallel checksum manifest, custom build-provenance verifier, or VM-image
+  publishing workflow beside GitHub's immutable-release metadata and asset
+  digests;
+- the general Effect/Node `nartctl` Controller CLI, Node, or pnpm on execution
+  Hosts merely for diagnostics; those concerns belong to the released static Go
+  `nartctl-host` binary;
+- TypeScript 6 compatibility packages, Prettier,
+  `prettier-plugin-organize-imports`, ESLint, typescript-eslint, or a standalone
+  JavaScript lint stack beside Biome;
+- Jest, Mocha, or Cypress beside the selected test stack;
+- a package-versioning or npm-publication system for private workspace packages.
+
+This is not a ban on evidence-driven change. Adding one of these later requires
+a short decision note naming the concrete problem, the measured or observed
+benefit, and what existing part of the stack it replaces.
+
+## 13. Technology scaffold acceptance gate
+
+This gate proves the repository contract, not finished nartctl behavior. The
+architecture phases own release installation, Host diagnostics, Tailscale/CORS,
+Template behavior, recovery, and M5-agent integration tests when those features
+exist.
+
+A fresh clone on M5 must demonstrate:
+
+1. `mise install` completes from the repository root and a second run is a safe
+   no-op.
+2. `mise ls --current` reports the locked Node, pnpm, Go, and external tools;
+   `pnpm exec tsc --version` reports TypeScript 7; and `pnpm exec biome --version`
+   reports the lockfile-pinned Biome 2 release.
+3. `pnpm install --frozen-lockfile` is clean after bootstrap and the dependency
+   graph contains no TypeScript 6 compatibility package.
+4. `.agents/skills/effect-ts/SKILL.md` exists, `.gitmodules` maps
+   `.repos/effect` to `Effect-TS/effect`, and `git submodule status` reports the
+   exact initialized gitlink commit without a modified/uninitialized prefix.
+5. `mise run check` executes Biome, TypeScript typechecking, Vitest, Go checks,
+   and the shared protocol fixtures without globally installed npm or Go tools.
+6. Biome's GritQL policy fixture rejects module mocking, and an unhandled Solid
+   request fails through MSW.
+7. A minimal `mise run test:e2e` smoke test opens the dashboard in the
+   mise-installed Chromium. Full origin and authorization behavior remains the
+   architecture's Phase 6 gate.
+8. `mise run build` produces Controller, CLI, dashboard, Host, and Guest outputs,
+   and one TypeScript test plus one Go test consume the same protocol fixture.
+9. Removing `node_modules`, the `.repos/effect` working tree, and the Playwright
+   browser cache, then rerunning `mise install`, restores the working state
+   without undocumented commands.
+
+## 14. Decision sources
+
+- [Effect skills](https://github.com/Effect-TS/skills) documents the project
+  skill installer, Effect v4 beta package rule, aligned `@effect/*` versions,
+  `@effect/vitest`, and the required `.repos/effect` checkout.
+- [Effect OpenTelemetry package](https://github.com/Effect-TS/effect/tree/main/packages/opentelemetry)
+  supplies the optional Controller integration, while the
+  [OpenTelemetry Protocol](https://opentelemetry.io/docs/specs/otlp/) defines its
+  vendor-neutral export boundary.
+- [Git submodules](https://git-scm.com/docs/git-submodule) documents the parent
+  repository gitlink and explicit init/update lifecycle used for the pinned
+  Effect source checkout.
+- [Node releases](https://nodejs.org/en/about/previous-releases) identifies Node
+  24 (`Krypton`) as an LTS release line.
+- [TypeScript 7 announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)
+  documents the stable native compiler and LSP, the missing 7.0 programmatic
+  API, the standard `typescript` package, and TypeScript 7's configuration
+  changes.
+- [Biome](https://github.com/biomejs/biome) documents its formatter and linter
+  for JavaScript, TypeScript, TSX, JSON, and CSS without a TypeScript compiler
+  API dependency.
+- [Biome `organizeImports`](https://biomejs.dev/assist/actions/organize-imports/)
+  documents its import assist, and [Biome linter plugins](https://biomejs.dev/linter/plugins/)
+  documents checked-in structural GritQL policies.
+- [Biome language support](https://biomejs.dev/internals/language-support/)
+  documents the supported source formats and the current lack of Markdown,
+  YAML, and TOML formatting.
+- [pnpm workspace settings](https://pnpm.io/settings) documents catalogs and
+  the repository-owned settings in `pnpm-workspace.yaml`; its dependency
+  resolution settings define the one-day release-age value in minutes.
+- [TanStack Router for Solid](https://tanstack.com/router/latest/docs/framework/solid/guide/creating-a-router)
+  documents the type-safe Solid router used by the dashboard.
+- [TanStack Query for Solid](https://tanstack.com/query/latest/docs/framework/solid/overview)
+  documents the server-state and mutation layer.
+- [TanStack Form for Solid](https://tanstack.com/form/latest/docs/framework/solid/quick-start),
+  [TanStack Table for Solid](https://tanstack.com/table/latest/docs/framework/solid/solid-table),
+  [TanStack Virtual for Solid](https://tanstack.com/virtual/v3/docs/framework/solid/solid-virtual),
+  [TanStack Store for Solid](https://tanstack.com/store/v0/docs/installation),
+  and [TanStack Pacer for Solid](https://tanstack.com/pacer/latest/docs/framework/solid/adapter)
+  document the first-party Solid adapters selected for the dashboard.
+- [Kobalte](https://kobalte.dev/docs/core/overview/introduction/) documents its
+  accessible, composable, unstyled Solid primitives.
+- [Mock Service Worker](https://mswjs.io/) documents network-level request
+  interception reusable with Vitest without replacing the application request
+  client.
+- [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+  documents verified identity headers, spoofed-header removal, private HTTPS,
+  and the localhost-backend recommendation; [Tailscale identity](https://tailscale.com/docs/concepts/tailscale-identity),
+  [LocalAPI `WhoIs`](https://pkg.go.dev/tailscale.com/client/local#Client.WhoIs),
+  and [Tailscale grants](https://tailscale.com/docs/features/access-control/grants)
+  define the Host-session identity and network policy boundaries.
+- [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+  defines the immutable tag/asset requirement used by installs.
+- [GitHub release asset API](https://docs.github.com/en/rest/releases/assets)
+  defines asset names, sizes, `sha256:` digests, public download behavior, and
+  private-repository Contents-read permission.
+- [Go release history](https://go.dev/doc/devel/release) identifies Go 1.26 as
+  the current stable line at this decision date.
+- [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite) documents its
+  `database/sql` driver as a CGO-free port of SQLite.
+- [`golang.org/x/crypto/ssh/agent`](https://pkg.go.dev/golang.org/x/crypto/ssh/agent)
+  supplies the Host-side SSH-agent protocol and signer implementation used by
+  the bounded Guest relay.
+- [mise hooks](https://mise.jdx.dev/hooks.html) documents the `postinstall` hook,
+  its availability without shell activation, and its execution on no-op
+  installs.
+- [mise configuration](https://mise.jdx.dev/configuration.html) documents the
+  hard `min_version` guard used by the repository.
+- [mise lockfile setting](https://mise.jdx.dev/configuration/settings.html)
+  documents committing exact resolutions for loose tool version lines.

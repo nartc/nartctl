@@ -1,0 +1,49 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.6/schema.json",
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    },
+    "enabled": true
+  },
+  "files": {
+    "includes": [
+      "**",
+      "!.agents",
+      "!.repos",
+      "!**/dist",
+      "!**/node_modules",
+      "!coverage",
+      "!playwright-report",
+      "!test-results",
+      "!tooling/biome/fixture"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "mock-require": "Module replacement is forbidden; use Layers or boundary fakes.",
+              "proxyquire": "Module replacement is forbidden; use Layers or boundary fakes.",
+              "rewire": "Module replacement is forbidden; use Layers or boundary fakes.",
+              "rewiremock": "Module replacement is forbidden; use Layers or boundary fakes."
+            }
+          }
+        }
+      }
+    }
+  },
+  "plugins": ["./tooling/biome/no-module-mocking.grit"]
+}

@@ -1,0 +1,408 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"time"
+)
+
+const (
+	Version                = 1
+	MaxEncodedMessageBytes = 1024 * 1024
+)
+
+var (
+	uuidV4Pattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	gitCommitRegex = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sha256Pattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
+
+type Message interface {
+	messageTag() string
+}
+
+type RandomID string
+
+func (id *RandomID) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if !uuidV4Pattern.MatchString(value) {
+		return fmt.Errorf("invalid random UUID v4: %q", value)
+	}
+	*id = RandomID(value)
+	return nil
+}
+
+type Timestamp string
+
+func (timestamp *Timestamp) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil || parsed.Location() != time.UTC {
+		return fmt.Errorf("invalid UTC timestamp: %q", value)
+	}
+	*timestamp = Timestamp(value)
+	return nil
+}
+
+type GitCommit string
+
+func (commit *GitCommit) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if !gitCommitRegex.MatchString(value) {
+		return fmt.Errorf("invalid full Git commit: %q", value)
+	}
+	*commit = GitCommit(value)
+	return nil
+}
+
+type Sha256Digest string
+
+func (digest *Sha256Digest) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if !sha256Pattern.MatchString(value) {
+		return fmt.Errorf("invalid SHA-256 digest: %q", value)
+	}
+	*digest = Sha256Digest(value)
+	return nil
+}
+
+type ControllerHello struct {
+	Tag              string   `json:"_tag"`
+	ProtocolVersion  int      `json:"protocolVersion"`
+	ControllerNodeID string   `json:"controllerNodeId"`
+	IncarnationID    RandomID `json:"incarnationId"`
+	AgentVersion     string   `json:"agentVersion"`
+}
+
+func (ControllerHello) messageTag() string { return "ControllerHello" }
+
+type Capacity struct {
+	MaxVMs    uint64 `json:"maxVms"`
+	ActiveVMs uint64 `json:"activeVms"`
+}
+
+type GitSSHIdentity struct {
+	DisplayName          string `json:"displayName"`
+	PublicKeyFingerprint string `json:"publicKeyFingerprint"`
+	Readiness            string `json:"readiness"`
+}
+
+type HostHello struct {
+	Tag                      string          `json:"_tag"`
+	ProtocolVersion          int             `json:"protocolVersion"`
+	HostID                   RandomID        `json:"hostId"`
+	TailscaleNodeID          string          `json:"tailscaleNodeId"`
+	BootID                   RandomID        `json:"bootId"`
+	AgentVersion             string          `json:"agentVersion"`
+	Platform                 string          `json:"platform"`
+	Capacity                 Capacity        `json:"capacity"`
+	Dependencies             map[string]bool `json:"dependencies"`
+	GitSSHIdentity           GitSSHIdentity  `json:"gitSshIdentity"`
+	FirstAvailableSequence   uint64          `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64          `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64          `json:"lastAcknowledgedSequence"`
+}
+
+func (HostHello) messageTag() string { return "HostHello" }
+
+type WorkOrder struct {
+	ID                    RandomID          `json:"id"`
+	CreatedAt             Timestamp         `json:"createdAt"`
+	Instruction           string            `json:"instruction"`
+	Context               *string           `json:"context,omitempty"`
+	RepositorySSHURL      string            `json:"repositorySshUrl"`
+	BaseCommit            GitCommit         `json:"baseCommit"`
+	PatchDigest           *Sha256Digest     `json:"patchDigest,omitempty"`
+	TemplateRevisionID    RandomID          `json:"templateRevisionId"`
+	PlatformConstraints   []string          `json:"platformConstraints"`
+	PreferredHostID       *RandomID         `json:"preferredHostId,omitempty"`
+	RuntimeOverrides      map[string]string `json:"runtimeOverrides"`
+	RecoveryPolicy        string            `json:"recoveryPolicy"`
+	RequestedPreviewPorts []uint64          `json:"requestedPreviewPorts"`
+	RetentionHours        uint64            `json:"retentionHours"`
+	Phase                 string            `json:"phase"`
+	Pinned                bool              `json:"pinned"`
+}
+
+type Sandbox struct {
+	ID                 RandomID  `json:"id"`
+	WorkOrderID        RandomID  `json:"workOrderId"`
+	HostID             RandomID  `json:"hostId"`
+	TemplateRevisionID RandomID  `json:"templateRevisionId"`
+	DesiredState       string    `json:"desiredState"`
+	DesiredRevision    uint64    `json:"desiredRevision"`
+	ObservedLifecycle  string    `json:"observedLifecycle"`
+	CurrentAttemptID   *RandomID `json:"currentAttemptId,omitempty"`
+	CurrentEpochID     *RandomID `json:"currentEpochId,omitempty"`
+	GuestBootID        *RandomID `json:"guestBootId,omitempty"`
+}
+
+type ExecutionEpoch struct {
+	ID               RandomID   `json:"id"`
+	AttemptID        RandomID   `json:"attemptId"`
+	ParentEpochID    *RandomID  `json:"parentEpochId,omitempty"`
+	MintedBy         string     `json:"mintedBy"`
+	FencingToken     RandomID   `json:"fencingToken"`
+	HostBootID       RandomID   `json:"hostBootId"`
+	HarnessSessionID *string    `json:"harnessSessionId,omitempty"`
+	StartedAt        Timestamp  `json:"startedAt"`
+	EndedAt          *Timestamp `json:"endedAt,omitempty"`
+	State            string     `json:"state"`
+}
+
+type DesiredState struct {
+	Tag                string           `json:"_tag"`
+	ProtocolVersion    int              `json:"protocolVersion"`
+	IncarnationID      RandomID         `json:"incarnationId"`
+	Revision           uint64           `json:"revision"`
+	AcceptedWorkOrders []WorkOrder      `json:"acceptedWorkOrders"`
+	Sandboxes          []Sandbox        `json:"sandboxes"`
+	AgentRunIDs        []RandomID       `json:"agentRunIds"`
+	ExecutionEpochs    []ExecutionEpoch `json:"executionEpochs"`
+	Cancellations      []RandomID       `json:"cancellations"`
+	InputEnvelopeRefs  []string         `json:"inputEnvelopeRefs"`
+}
+
+func (DesiredState) messageTag() string { return "DesiredState" }
+
+type ObservedSnapshot struct {
+	Tag                      string           `json:"_tag"`
+	ProtocolVersion          int              `json:"protocolVersion"`
+	HostID                   RandomID         `json:"hostId"`
+	BootID                   RandomID         `json:"bootId"`
+	AcceptedWorkOrderIDs     []RandomID       `json:"acceptedWorkOrderIds"`
+	Sandboxes                []Sandbox        `json:"sandboxes"`
+	ExecutionEpochs          []ExecutionEpoch `json:"executionEpochs"`
+	ActiveProcessIDs         []uint64         `json:"activeProcessIds"`
+	FreeDiskBytes            uint64           `json:"freeDiskBytes"`
+	FirstAvailableSequence   uint64           `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64           `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64           `json:"lastAcknowledgedSequence"`
+}
+
+func (ObservedSnapshot) messageTag() string { return "ObservedSnapshot" }
+
+type GuestHello struct {
+	Tag                          string   `json:"_tag"`
+	ProtocolVersion              int      `json:"protocolVersion"`
+	SandboxID                    RandomID `json:"sandboxId"`
+	GuestBootID                  RandomID `json:"guestBootId"`
+	AgentVersion                 string   `json:"agentVersion"`
+	PreparedImageRevision        string   `json:"preparedImageRevision"`
+	ConfiguredTemplateRevisionID RandomID `json:"configuredTemplateRevisionId"`
+}
+
+func (GuestHello) messageTag() string { return "GuestHello" }
+
+type HostEvent struct {
+	Tag              string            `json:"_tag"`
+	ProtocolVersion  int               `json:"protocolVersion"`
+	HostID           RandomID          `json:"hostId"`
+	HostBootID       RandomID          `json:"hostBootId"`
+	IncarnationID    RandomID          `json:"incarnationId"`
+	Sequence         uint64            `json:"sequence"`
+	WorkOrderID      *RandomID         `json:"workOrderId,omitempty"`
+	SandboxID        *RandomID         `json:"sandboxId,omitempty"`
+	AgentRunID       *RandomID         `json:"agentRunId,omitempty"`
+	AttemptID        *RandomID         `json:"attemptId,omitempty"`
+	ExecutionEpochID *RandomID         `json:"executionEpochId,omitempty"`
+	EventType        string            `json:"eventType"`
+	Timestamp        Timestamp         `json:"timestamp"`
+	Reason           string            `json:"reason"`
+	DesiredRevision  *uint64           `json:"desiredRevision,omitempty"`
+	FencingToken     *RandomID         `json:"fencingToken,omitempty"`
+	Data             map[string]string `json:"data"`
+}
+
+func (HostEvent) messageTag() string { return "HostEvent" }
+
+type InputIntent struct {
+	Tag              string       `json:"_tag"`
+	ProtocolVersion  int          `json:"protocolVersion"`
+	InputID          RandomID     `json:"inputId"`
+	WorkOrderID      RandomID     `json:"workOrderId"`
+	AttemptID        RandomID     `json:"attemptId"`
+	ExecutionEpochID RandomID     `json:"executionEpochId"`
+	FencingToken     RandomID     `json:"fencingToken"`
+	Sequence         uint64       `json:"sequence"`
+	PayloadDigest    Sha256Digest `json:"payloadDigest"`
+	Body             string       `json:"body"`
+}
+
+func (InputIntent) messageTag() string { return "InputIntent" }
+
+type DialRequest struct {
+	Tag             string   `json:"_tag"`
+	ProtocolVersion int      `json:"protocolVersion"`
+	SandboxID       RandomID `json:"sandboxId"`
+	ApprovedService string   `json:"approvedService"`
+	Port            uint64   `json:"port"`
+	StreamID        RandomID `json:"streamId"`
+}
+
+func (DialRequest) messageTag() string { return "DialRequest" }
+
+type SandboxAttemptSubject struct {
+	Tag              string   `json:"_tag"`
+	SandboxID        RandomID `json:"sandboxId"`
+	AttemptID        RandomID `json:"attemptId"`
+	ExecutionEpochID RandomID `json:"executionEpochId"`
+	FencingToken     RandomID `json:"fencingToken"`
+}
+
+type PrepareAttemptSubject struct {
+	Tag                string   `json:"_tag"`
+	TemplateRevisionID RandomID `json:"templateRevisionId"`
+	AttemptID          RandomID `json:"attemptId"`
+}
+
+type SSHAgentSubject struct {
+	SandboxAttempt *SandboxAttemptSubject
+	PrepareAttempt *PrepareAttemptSubject
+}
+
+func (subject *SSHAgentSubject) UnmarshalJSON(data []byte) error {
+	var header struct {
+		Tag string `json:"_tag"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return err
+	}
+	switch header.Tag {
+	case "SandboxAttempt":
+		value, err := decodeExact[SandboxAttemptSubject](data)
+		if err != nil {
+			return err
+		}
+		subject.SandboxAttempt = &value
+	case "PrepareAttempt":
+		value, err := decodeExact[PrepareAttemptSubject](data)
+		if err != nil {
+			return err
+		}
+		subject.PrepareAttempt = &value
+	default:
+		return fmt.Errorf("unknown SSH-agent subject tag %q", header.Tag)
+	}
+	return nil
+}
+
+type SSHAgentOpen struct {
+	Tag                       string          `json:"_tag"`
+	ProtocolVersion           int             `json:"protocolVersion"`
+	Subject                   SSHAgentSubject `json:"subject"`
+	GitIdentityFingerprint    string          `json:"gitIdentityFingerprint"`
+	GitIdentityConfigRevision uint64          `json:"gitIdentityConfigRevision"`
+	StreamID                  RandomID        `json:"streamId"`
+}
+
+func (SSHAgentOpen) messageTag() string { return "SshAgentOpen" }
+
+func Decode(data []byte) (Message, error) {
+	if len(data) > MaxEncodedMessageBytes {
+		return nil, fmt.Errorf("encoded message exceeds %d bytes", MaxEncodedMessageBytes)
+	}
+	var header struct {
+		Tag             string `json:"_tag"`
+		ProtocolVersion int    `json:"protocolVersion"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, fmt.Errorf("decode message header: %w", err)
+	}
+	if header.ProtocolVersion != Version {
+		return nil, fmt.Errorf("unsupported protocol version %d", header.ProtocolVersion)
+	}
+
+	var message Message
+	var err error
+	switch header.Tag {
+	case "ControllerHello":
+		message, err = decodeExact[ControllerHello](data)
+	case "HostHello":
+		message, err = decodeExact[HostHello](data)
+	case "DesiredState":
+		message, err = decodeExact[DesiredState](data)
+	case "ObservedSnapshot":
+		message, err = decodeExact[ObservedSnapshot](data)
+	case "GuestHello":
+		message, err = decodeExact[GuestHello](data)
+	case "HostEvent":
+		message, err = decodeExact[HostEvent](data)
+	case "InputIntent":
+		message, err = decodeExact[InputIntent](data)
+	case "DialRequest":
+		message, err = decodeExact[DialRequest](data)
+	case "SshAgentOpen":
+		message, err = decodeExact[SSHAgentOpen](data)
+	default:
+		return nil, fmt.Errorf("unknown message tag %q", header.Tag)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(message); err != nil {
+		return nil, err
+	}
+	return message, nil
+}
+
+func decodeExact[T any](data []byte) (T, error) {
+	var value T
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return value, err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return value, errors.New("message contains trailing JSON values")
+	}
+	return value, nil
+}
+
+func validate(message Message) error {
+	switch value := message.(type) {
+	case HostHello:
+		if value.Capacity.MaxVMs == 0 {
+			return errors.New("maxVms must be positive")
+		}
+		return validateSequences(
+			value.FirstAvailableSequence,
+			value.LastProducedSequence,
+			value.LastAcknowledgedSequence,
+		)
+	case ObservedSnapshot:
+		return validateSequences(
+			value.FirstAvailableSequence,
+			value.LastProducedSequence,
+			value.LastAcknowledgedSequence,
+		)
+	case DialRequest:
+		if value.Port == 0 {
+			return errors.New("port must be positive")
+		}
+	}
+	return nil
+}
+
+func validateSequences(first, produced, acknowledged uint64) error {
+	if first > produced || acknowledged > produced {
+		return errors.New("Host sequence cursors are inconsistent")
+	}
+	return nil
+}

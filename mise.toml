@@ -1,0 +1,74 @@
+min_version = "2026.7.13"
+
+[settings]
+lockfile = true
+
+[tools]
+node = "24"
+pnpm = { version = "11", depends = ["node"] }
+go = "1.26"
+sqlite = "3"
+"go:golang.org/x/tools/cmd/goimports" = { version = "latest", depends = ["go"] }
+"go:golang.org/x/vuln/cmd/govulncheck" = { version = "latest", depends = ["go"] }
+
+[hooks]
+postinstall = { task = "bootstrap" }
+
+[tasks.bootstrap]
+description = "Install locked project dependencies and local research inputs"
+run = [
+  "git submodule sync -- .repos/effect",
+  "git submodule update --init --recursive --depth 1 -- .repos/effect",
+  "pnpm install --frozen-lockfile",
+  "pnpm exec playwright install chromium",
+]
+
+[tasks.dev]
+description = "Run the Controller and dashboard development servers"
+run = "pnpm --parallel --filter @nartctl/controller --filter @nartctl/dashboard dev"
+
+[tasks."dev:controller"]
+run = "pnpm --filter @nartctl/controller dev"
+
+[tasks."dev:dashboard"]
+run = "pnpm --filter @nartctl/dashboard dev"
+
+[tasks.fix]
+run = ["pnpm run biome:fix", "goimports -w ./cmd ./internal"]
+
+[tasks.typecheck]
+run = "pnpm run typecheck"
+
+[tasks."test:ts"]
+run = "pnpm run test:ts"
+
+[tasks.test]
+run = "pnpm run test"
+
+[tasks."test:e2e"]
+run = "pnpm run test:e2e"
+
+[tasks."test:race"]
+run = "go test -race ./..."
+
+[tasks.check]
+run = [
+  "pnpm run biome:ci",
+  "pnpm run check:policy",
+  "node tooling/check-go-format.mjs",
+  "go vet ./...",
+  "pnpm run typecheck",
+  "pnpm run test",
+]
+
+[tasks.build]
+run = "pnpm run build"
+
+[tasks."release:build"]
+run = "node tooling/release/build.mjs"
+
+[tasks."release:verify"]
+run = "node tooling/release/verify.mjs"
+
+[tasks.audit]
+run = ["pnpm audit --audit-level high", "govulncheck ./..."]

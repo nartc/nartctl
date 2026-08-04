@@ -1,0 +1,8 @@
+{
+  "_tag": "DialRequest",
+  "protocolVersion": 1,
+  "sandboxId": "33333333-3333-4333-8333-333333333333",
+  "approvedService": "preview",
+  "port": 4204,
+  "streamId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+}

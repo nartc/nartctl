@@ -1,0 +1,11 @@
+node_modules/
+dist/
+**/dist/
+*.tsbuildinfo
+.DS_Store
+playwright-report/
+test-results/
+coverage/
+
+.repos/*
+!.repos/effect

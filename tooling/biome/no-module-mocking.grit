@@ -1,0 +1,11 @@
+`$function($arguments)` as $match where {
+  $function <: or {
+    `vi.mock`,
+    `vi.doMock`,
+    `vi.unmock`,
+    `jest.mock`,
+    `jest.doMock`,
+    `jest.unmock`
+  },
+  register_diagnostic(span=$match, message="Module mocking is forbidden; use Effect Layers, injected transports, MSW, or process boundaries.")
+}
