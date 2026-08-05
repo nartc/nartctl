@@ -74,9 +74,13 @@ then validates the seven release-only asset names, controller archive, binary
 trailers, Docker archive identity, and closed builder labels.
 
 Each native Linux job creates a named, isolated `docker-container` Buildx
-builder, and the build script verifies that driver before requesting its
-Docker-format tarball. The default `docker` driver is rejected because it does
-not support the tarball output consumed by the verified Host installer.
+builder, and the build script verifies the driver from Buildx's ordinary
+inspection output before requesting its Docker-format tarball. The default
+`docker` driver is rejected because it does not support the tarball output
+consumed by the verified Host installer. The jobs install only the pinned Go
+toolchain with mise hooks disabled. This intentionally avoids the workstation
+bootstrap, whose Effect source checkout uses the owner's SSH identity and whose
+pnpm and Playwright dependencies are not needed to compile a trusted builder.
 
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.

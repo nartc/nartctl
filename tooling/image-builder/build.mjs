@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { parseBuildxDriver } from "./driver.mjs";
+
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const outputRoot = resolve(repositoryRoot, "dist/image-builder");
 const stagingRoot = resolve(repositoryRoot, "dist/image-builder-staging");
@@ -45,13 +47,7 @@ if (buildxBuilder !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(buildxBui
 }
 const builderDriverResult = spawnSync(
 	"docker",
-	[
-		"buildx",
-		"inspect",
-		...(buildxBuilder === undefined ? [] : [buildxBuilder]),
-		"--format",
-		"{{.Driver}}",
-	],
+	["buildx", "inspect", ...(buildxBuilder === undefined ? [] : [buildxBuilder])],
 	{ cwd: repositoryRoot, encoding: "utf8" },
 );
 if (builderDriverResult.status !== 0) {
@@ -59,7 +55,7 @@ if (builderDriverResult.status !== 0) {
 		`Inspecting Docker Buildx builder failed: ${builderDriverResult.stderr.trim()}`,
 	);
 }
-const builderDriver = builderDriverResult.stdout.trim();
+const builderDriver = parseBuildxDriver(builderDriverResult.stdout);
 if (builderDriver !== "docker-container") {
 	throw new Error(
 		`Image-builder archives require the docker-container Buildx driver, received ${builderDriver || "unknown"}`,

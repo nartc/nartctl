@@ -87,8 +87,10 @@ jobs:
         uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
         with:
           install: false
-      - name: Install pinned Go toolchain
+      - name: Install pinned Go toolchain without developer bootstrap
         if: needs.source.outputs.resuming != 'true'
+        env:
+          MISE_NO_HOOKS: "1"
         run: mise install go
       - name: Create isolated Docker-container BuildKit builder
         if: needs.source.outputs.resuming != 'true'
@@ -100,7 +102,6 @@ jobs:
             --name "$NARTCTL_BUILDX_BUILDER" \
             --driver docker-container
           docker buildx inspect "$NARTCTL_BUILDX_BUILDER" --bootstrap
-          test "$(docker buildx inspect "$NARTCTL_BUILDX_BUILDER" --format '{{.Driver}}')" = docker-container
       - name: Build native trusted image-builder
         if: needs.source.outputs.resuming != 'true'
         env:
