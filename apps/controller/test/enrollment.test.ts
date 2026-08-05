@@ -119,7 +119,7 @@ layer(TestLayer)("Host enrollment", (it) => {
 		Effect.gen(function* () {
 			const store = yield* HostEnrollmentStore;
 			yield* store.enroll(tower, decodeTimestamp(now));
-			const revoked = yield* store.unenroll(tower.hostId, decodeTimestamp(later));
+			const revoked = yield* store.unenroll(tower.name, decodeTimestamp(later));
 			const error = yield* store
 				.authorizeSession({
 					hostId: tower.hostId,

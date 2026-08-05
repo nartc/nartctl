@@ -93,6 +93,8 @@ Host:
 <alias>              Short name used with ssh, such as tower or m2
 <tailscale-fqdn>      FQDN from the Tailscale Machines page
 <tailscale-ipv4>      Stable 100.x Tailscale IPv4 address
+<tailscale-ipv6>      Stable fd7a:115c:a1e0::/48 Tailscale IPv6 address
+<tailscale-node-id>   Stable Tailscale node/device ID used for enrollment
 <remote-user>         Operating-system login account on the Host
 <host-fingerprint>    SHA-256 fingerprint verified on the Host console
 <key-item-name>       Dedicated 1Password SSH Key item title
@@ -301,6 +303,7 @@ nartctowerssh
 Repeat the procedure with distinct values and a distinct 1Password SSH key:
 
 - [ ] Confirm the M2 Tailscale machine name, FQDN, and IPv4 address.
+- [ ] Record M2's Tailscale IPv6 address and stable node/device ID.
 - [ ] Prove short-name MagicDNS and port 22 from M5.
 - [ ] Enable macOS **Remote Login** on M2 if port 22 is not listening.
 - [ ] Capture the first SSH host-key prompt without accepting it.
@@ -315,6 +318,93 @@ Repeat the procedure with distinct values and a distinct 1Password SSH key:
 
 Do not assume M2's macOS account name matches its Tailscale machine name or its
 operating-system hostname.
+
+### M2 Tailscale access-control checkpoint
+
+Nartctl uses two independent network directions during M2 enrollment:
+
+1. M5 initiates regular OpenSSH connections to M2 on TCP `22` for setup,
+   verified release installation, and owner administration.
+2. M2 initiates the nartctl Host session to M5 on TCP `7443`.
+
+This procedure uses ordinary OpenSSH over the Tailscale network. It does not
+enable Tailscale SSH and does not require an entry in the policy's `ssh`
+section. Tailscale grants permit the network connections; the verified OpenSSH
+host key and dedicated 1Password key still authenticate M5 to M2, while the
+nartctl enrollment record and LocalAPI `WhoIs` checks authenticate the Host and
+Controller session.
+
+Before changing the policy, collect M2's exact identity from M2:
+
+```sh
+tailscale status --json --peers=false |
+  jq '{
+    backendState: .BackendState,
+    self: {
+      id: .Self.ID,
+      hostName: .Self.HostName,
+      dnsName: .Self.DNSName,
+      tailscaleIPs: .Self.TailscaleIPs,
+      online: .Self.Online,
+      os: .Self.OS
+    }
+  }'
+```
+
+Require `backendState` to be `Running`, `online` to be `true`, and `os` to be
+`macOS`. Record the stable node ID separately from the IPv4 and IPv6 addresses.
+The node ID is the nartctl enrollment credential; the addresses are selectors
+for this access-control policy.
+
+In the Tailscale admin console, open **Access controls** and append the following
+two entries to the existing top-level `grants` array. Do not replace the Tower
+grant or any unrelated reviewed rules. Substitute M2's recorded addresses for
+the two placeholders:
+
+```json
+{
+	"src": ["100.74.237.107", "fd7a:115c:a1e0::df3b:ed6f"],
+	"dst": ["<m2-tailscale-ipv4>", "<m2-tailscale-ipv6>"],
+	"ip": ["tcp:22"]
+},
+{
+	"src": ["<m2-tailscale-ipv4>", "<m2-tailscale-ipv6>"],
+	"dst": ["100.74.237.107", "fd7a:115c:a1e0::df3b:ed6f"],
+	"ip": ["tcp:7443"]
+}
+```
+
+These are intentionally separate grants because they authorize different
+initiators, destinations, and services. Tailscale grants are additive: a narrow
+rule does not override a broader existing rule. Review the rest of the policy
+if the intended result is that M2 can reach no other M5 port.
+
+Save the policy only after the editor validates it. Then verify the two paths.
+From M5, with macOS **Remote Login** enabled on M2:
+
+```sh
+tailscale ping -c 1 m2
+nc -vz -w 3 m2 22
+```
+
+From M2, while the Controller is listening on M5's Tailscale address:
+
+```sh
+tailscale ping -c 1 m5
+nc -vz -w 3 m5 7443
+```
+
+A successful Tailscale ping proves the encrypted peer path, but it does not
+prove the TCP grant. Require both TCP checks to connect. A successful peer ping
+combined with a TCP timeout was the exact symptom of Tower's missing Controller
+grant; do not respond by opening all ports or disabling either machine's
+firewall.
+
+Finally, configure M2's Host record with its own stable node ID and the pinned
+M5 node ID `nibEFqbuvF11CNTRL`. After the service starts, require the Controller
+to accept M2 as that exact authenticated Tailscale node. A friendly name,
+MagicDNS name, or Tailscale IP is not a substitute for the stable enrollment
+binding.
 
 ## Tower outbound GitHub SSH identity
 
@@ -766,6 +856,71 @@ authenticated Controller session for pinned node
 KVM, Firecracker, and Jailer checks were ready. The only unavailable doctor
 check remained the non-required `needs-owner-unlock` Git SSH identity.
 
+### Tower enrollment revocation drill
+
+The owner-facing revocation command is name-based:
+
+```sh
+nartctl host unenroll tower
+```
+
+The command uses M5's trusted loopback Controller API by default. It must return
+Tower's existing immutable Host ID and Tailscale node ID with
+`enrollmentState: "revoked"`. The Controller retains the reviewed record for
+audit and exact re-enrollment, but any later Host handshake using that binding
+must be rejected with reason `revoked`.
+
+An already authenticated WebSocket is not the proof target: the contract says
+unenrollment rejects later sessions. Force a new connection by restarting the
+Controller or Tower Host service, then require the new handshake to fail. Do
+not remove Tower from Tailscale or revoke its 1Password identity during this
+routine drill; those additional actions are reserved for a genuinely lost or
+stolen machine.
+
+Restore only the exact reviewed binding:
+
+```sh
+nartctl host enroll \
+  --id bcb79378-96ae-4ad0-a7b7-2801e234b6c4 \
+  --name tower \
+  --tailscale-node-id ntj8rNnjLK11CNTRL \
+  --platform linux-amd64-firecracker-v1
+```
+
+The restored response must report `enrollmentState: "enrolled"`, after which
+Tower's retry loop must establish a new authenticated session. Re-enrollment
+with a different Host ID, friendly name, Tailscale stable node ID, or platform
+must remain a conflict rather than silently rebinding the record.
+
+Stolen-node rejection is a separate identity proof. A HostHello claiming
+Tower's Host ID and stable node ID is rejected when LocalAPI `WhoIs` identifies
+the actual connecting peer as another Tailscale node. The deterministic
+Controller handshake test covers that exact boundary without weakening the
+tailnet grant or modifying Tower.
+
+The Phase 1 live drill completed against Tower's retained Host process PID
+`37052`. `nartctl host unenroll tower` returned the original Host ID, stable
+Tailscale node ID, platform, and `enrollmentState: "revoked"`; the record kept
+its original creation time and received revocation update time
+`2026-08-05T03:29:29.254Z`. After the Controller restarted, Tower's fresh
+handshakes received no `ControllerHello` and backed off from one second to the
+30-second retry cap.
+
+Exact re-enrollment preserved the original binding and creation time, changed
+the state back to `enrolled` at `2026-08-05T03:31:42.434Z`, and did not restart
+the Tower service or replace its Host process. On its next retry Tower
+authenticated Controller node `nibEFqbuvF11CNTRL` with new incarnation
+`cda54a90-2a67-43fc-b9ed-ea9003a8228c`.
+
+The separate live stolen-node probe originated on M5 but sent a complete
+HostHello containing Tower's real Host ID and claimed stable node ID. The
+WebSocket opened, received no Controller message, and closed with code `1005`;
+the bounded probe reported `result: "rejected"` and exited `0`. The matching
+deterministic handshake test verifies the Controller's internal rejection
+reason is `wrong-tailnet-node`. Together these results prove that possession of
+Tower's public identifiers cannot substitute for the connecting peer identity
+returned by Tailscale LocalAPI `WhoIs`.
+
 ### Phase 1 Host readiness candidate
 
 Before release or activation, stage the candidate Host binary and public Host
@@ -824,6 +979,8 @@ binary, systemd unit, KVM setup, or SELinux procedure.
 ## References
 
 - [Tailscale MagicDNS](https://tailscale.com/docs/features/magicdns)
+- [Tailscale grants](https://tailscale.com/docs/features/access-control/grants)
+- [Tailscale grants syntax](https://tailscale.com/docs/reference/syntax/grants)
 - [SSH over Tailscale](https://tailscale.com/docs/reference/ssh-over-tailscale)
 - [1Password SSH agent](https://www.1password.dev/ssh/agent)
 - [1Password SSH agent advanced configuration](https://www.1password.dev/ssh/agent/advanced)

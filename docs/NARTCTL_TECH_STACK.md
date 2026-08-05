@@ -284,6 +284,14 @@ Production calls use the private Tailscale Serve URL; a CLI on M5 may instead us
 the trusted loopback endpoint. Neither mode needs a token, cookie, login, or
 `Authorization` header.
 
+Host trust changes use the same typed Controller client. `nartctl host enroll`
+creates or restores one reviewed Host-ID/name/Tailscale-node/platform binding;
+`nartctl host unenroll <host>` resolves the exact Host name and transactionally
+marks that retained binding `revoked`. A revoked row remains available for
+audit and exact re-enrollment, but it no longer authorizes later Host sessions.
+Unenrollment is not cordon and does not mutate the physical Host or its
+Tailscale account.
+
 The installed M5 CLI is a release entrypoint, not a pnpm global link to the
 development checkout. `--repo <path>` uses real Git commands to resolve the
 repository root, SSH origin, HEAD/base commit, tracked diff, and explicit

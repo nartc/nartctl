@@ -30,23 +30,24 @@ const testLayer = HttpRouter.serve(userApiRoutes(incarnationId), {
 }).pipe(Layer.provideMerge(dependencies));
 
 layer(testLayer)("Controller user API", (it) => {
-	it.effect("persists a reviewed Host enrollment through the loopback API", () =>
+	it.effect("enrolls, revokes, and restores a reviewed Host binding", () =>
 		Effect.gen(function* () {
 			const server = yield* HttpServer.HttpServer;
 			if (server.address._tag !== "TcpAddress") {
 				return assert.fail("expected TCP test server");
 			}
 			const port = server.address.port;
+			const enrollment = {
+				hostId: "bcb79378-96ae-4ad0-a7b7-2801e234b6c4",
+				name: "tower",
+				tailscaleNodeId: "ntj8rNnjLK11CNTRL",
+				platform: "linux-amd64-firecracker-v1",
+			};
 			const response = yield* Effect.tryPromise(() =>
 				fetch(`http://127.0.0.1:${port}/v1/hosts/enroll`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						hostId: "bcb79378-96ae-4ad0-a7b7-2801e234b6c4",
-						name: "tower",
-						tailscaleNodeId: "ntj8rNnjLK11CNTRL",
-						platform: "linux-amd64-firecracker-v1",
-					}),
+					body: JSON.stringify(enrollment),
 				}),
 			);
 			assert.strictEqual(response.status, 200);
@@ -56,6 +57,45 @@ layer(testLayer)("Controller user API", (it) => {
 				tailscaleNodeId: "ntj8rNnjLK11CNTRL",
 				enrollmentState: "enrolled",
 			});
+
+			const revokedResponse = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/hosts/unenroll`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ name: "tower" }),
+				}),
+			);
+			assert.strictEqual(revokedResponse.status, 200);
+			const revoked = yield* Effect.tryPromise(() => revokedResponse.json());
+			assert.deepInclude(revoked, {
+				hostId: enrollment.hostId,
+				name: enrollment.name,
+				enrollmentState: "revoked",
+			});
+
+			const restoredResponse = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/hosts/enroll`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(enrollment),
+				}),
+			);
+			assert.strictEqual(restoredResponse.status, 200);
+			const restored = yield* Effect.tryPromise(() => restoredResponse.json());
+			assert.deepInclude(restored, {
+				hostId: enrollment.hostId,
+				name: enrollment.name,
+				enrollmentState: "enrolled",
+			});
+
+			const missingResponse = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/hosts/unenroll`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ name: "missing-host" }),
+				}),
+			);
+			assert.strictEqual(missingResponse.status, 404);
 		}),
 	);
 });

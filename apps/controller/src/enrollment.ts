@@ -22,6 +22,10 @@ export class EnrollHostInput extends Schema.Class<EnrollHostInput>("EnrollHostIn
 	platform: Platform,
 }) {}
 
+export class UnenrollHostInput extends Schema.Class<UnenrollHostInput>("UnenrollHostInput")({
+	name: NonEmptyString,
+}) {}
+
 export class AuthenticatedTailnetPeer extends Schema.Class<AuthenticatedTailnetPeer>(
 	"AuthenticatedTailnetPeer",
 )({
@@ -32,6 +36,11 @@ export class AuthenticatedTailnetPeer extends Schema.Class<AuthenticatedTailnetP
 export class HostEnrollmentNotFound extends Schema.TaggedErrorClass<HostEnrollmentNotFound>()(
 	"HostEnrollmentNotFound",
 	{ hostId: HostId },
+) {}
+
+export class HostEnrollmentNameNotFound extends Schema.TaggedErrorClass<HostEnrollmentNameNotFound>()(
+	"HostEnrollmentNameNotFound",
+	{ name: NonEmptyString },
 ) {}
 
 export class HostEnrollmentConflict extends Schema.TaggedErrorClass<HostEnrollmentConflict>()(
@@ -114,9 +123,9 @@ export class HostEnrollmentStore extends Context.Service<
 			now: typeof Timestamp.Type,
 		) => Effect.Effect<HostEnrollment, HostEnrollmentNotFound | HostEnrollmentStorageError>;
 		readonly unenroll: (
-			hostId: typeof HostId.Type,
+			name: typeof NonEmptyString.Type,
 			now: typeof Timestamp.Type,
-		) => Effect.Effect<HostEnrollment, HostEnrollmentNotFound | HostEnrollmentStorageError>;
+		) => Effect.Effect<HostEnrollment, HostEnrollmentNameNotFound | HostEnrollmentStorageError>;
 		readonly authorizeSession: (input: {
 			readonly hostId: typeof HostId.Type;
 			readonly claimedTailscaleNodeId: string;
@@ -165,6 +174,24 @@ export const HostEnrollmentStoreLive = Layer.effect(
 			return yield* decodeRows(rows).pipe(
 				Effect.mapError(storageError("decode Host enrollment conflicts")),
 			);
+		});
+
+		const findByName = Effect.fn("HostEnrollmentStore.findByName")(function* (
+			name: typeof NonEmptyString.Type,
+		) {
+			const rows = yield* sql<typeof HostEnrollmentRow.Type>`
+				SELECT host_id, name, tailscale_node_id, platform, enrollment_state, created_at, updated_at
+				FROM host_enrollments
+				WHERE name = ${name}
+			`.pipe(Effect.mapError(storageError("find Host enrollment by name")));
+			const decoded = yield* decodeRows(rows).pipe(
+				Effect.mapError(storageError("decode Host enrollment by name")),
+			);
+			const row = decoded[0];
+			if (row === undefined) {
+				return yield* HostEnrollmentNameNotFound.make({ name });
+			}
+			return fromRow(row);
 		});
 
 		const updateState = Effect.fn("HostEnrollmentStore.updateState")(function* (
@@ -230,7 +257,25 @@ export const HostEnrollmentStoreLive = Layer.effect(
 			}),
 			get: findByHostId,
 			cordon: (hostId, now) => updateState(hostId, "cordoned", now),
-			unenroll: (hostId, now) => updateState(hostId, "revoked", now),
+			unenroll: Effect.fn("HostEnrollmentStore.unenroll")(function* (name, now) {
+				return yield* sql
+					.withTransaction(
+						Effect.gen(function* () {
+							const enrollment = yield* findByName(name);
+							yield* sql`
+								UPDATE host_enrollments
+								SET enrollment_state = 'revoked', updated_at = ${now}
+								WHERE host_id = ${enrollment.hostId}
+							`.pipe(Effect.mapError(storageError("revoke Host enrollment")));
+							return yield* findByName(name);
+						}),
+					)
+					.pipe(
+						Effect.catchTag("SqlError", (cause) =>
+							Effect.fail(storageError("revoke Host enrollment transaction")(cause)),
+						),
+					);
+			}),
 			authorizeSession: Effect.fn("HostEnrollmentStore.authorizeSession")(function* (input) {
 				const enrollment = yield* findByHostId(input.hostId);
 				if (enrollment.enrollmentState === "revoked") {

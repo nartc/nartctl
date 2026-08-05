@@ -32,6 +32,10 @@ const peer = Schema.decodeUnknownSync(AuthenticatedTailnetPeer)({
 	stableNodeId: towerNodeId,
 	address: remoteAddress,
 });
+const stolenPeer = Schema.decodeUnknownSync(AuthenticatedTailnetPeer)({
+	stableNodeId: "stolenNode111CNTRL",
+	address: remoteAddress,
+});
 
 const hostHello = JSON.stringify({
 	_tag: "HostHello",
@@ -71,6 +75,18 @@ const IdentityLayer = TailnetIdentity.fromWhoIs((address) =>
 			),
 );
 const TestLayer = Layer.merge(EnrollmentLayer, IdentityLayer);
+const StolenIdentityLayer = TailnetIdentity.fromWhoIs((address) =>
+	address === remoteAddress
+		? Effect.succeed(stolenPeer)
+		: Effect.fail(
+				TailnetIdentityError.make({
+					remoteAddress: address,
+					operation: "who-is",
+					cause: new Error(`unexpected test address ${address}`),
+				}),
+			),
+);
+const StolenTestLayer = Layer.merge(EnrollmentLayer, StolenIdentityLayer);
 
 layer(TestLayer)("Host session authentication", (it) => {
 	it.effect("returns ControllerHello only after Tailscale identity authorization", () =>
@@ -101,6 +117,42 @@ layer(TestLayer)("Host session authentication", (it) => {
 			).pipe(Effect.flip);
 
 			assert.strictEqual(error._tag, "HostSessionProtocolError");
+		}),
+	);
+
+	it.effect("rejects a later session after the Host is unenrolled", () =>
+		Effect.gen(function* () {
+			const store = yield* HostEnrollmentStore;
+			yield* store.enroll(tower, Schema.decodeUnknownSync(Timestamp)("2026-08-04T21:30:00Z"));
+			yield* store.unenroll(
+				tower.name,
+				Schema.decodeUnknownSync(Timestamp)("2026-08-04T21:31:00Z"),
+			);
+			const error = yield* authenticateHostHello(hostHello, remoteAddress, controller).pipe(
+				Effect.flip,
+			);
+
+			assert.strictEqual(error._tag, "HostSessionRejected");
+			if (error._tag === "HostSessionRejected") {
+				assert.strictEqual(error.reason, "revoked");
+			}
+		}),
+	);
+});
+
+layer(StolenTestLayer)("Host session stolen-node rejection", (it) => {
+	it.effect("rejects Tower claims authenticated as another Tailscale node", () =>
+		Effect.gen(function* () {
+			const store = yield* HostEnrollmentStore;
+			yield* store.enroll(tower, Schema.decodeUnknownSync(Timestamp)("2026-08-04T21:30:00Z"));
+			const error = yield* authenticateHostHello(hostHello, remoteAddress, controller).pipe(
+				Effect.flip,
+			);
+
+			assert.strictEqual(error._tag, "HostSessionRejected");
+			if (error._tag === "HostSessionRejected") {
+				assert.strictEqual(error.reason, "wrong-tailnet-node");
+			}
 		}),
 	);
 });
