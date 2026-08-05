@@ -681,15 +681,18 @@ fixed helper rather than the administrator account generally.
 
 The initial helper used install-manifest schema v1 and staged only the Host and
 Guest binaries. Before any release that requires a changed Host configuration,
-upgrade the fixed helper to the schema-v2 build whose SHA-256 is
-`6e864df2e6519ded99d4dd1c4957216c7a36f59171897a6c8c51341d5ed26ac6`.
-Schema v2 stages the reviewed `deploy/hosts/tower/host.yaml` with the two release
-binaries, verifies all three digests and the strict configuration schema, and
-activates the release and `/etc/nartctl/host.yaml` in one rollback-capable
-transaction. A failed switch, restart, or compatible-version handshake restores
-both the prior `current` link and prior configuration before restarting the old
-service. Do not install a schema-v2 release/configuration pair through the old
-schema-v1 helper.
+upgrade the fixed helper to the schema-v2 build from exact source commit
+`c7439196700cfb5b63e1685b79a9b414dabebadf`, whose SHA-256 is
+`6b47267eb8d6d51a0df8bfe95f7a6ab3b10a23acfa35ad9c84a84c6a9a93b65b`.
+The previous schema-v1 helper remains recoverable at
+`/usr/local/libexec/nartctl-install-host.schema-v1-c98b99fe`. Schema v2 stages
+the reviewed `deploy/hosts/tower/host.yaml` with the two release binaries,
+verifies all three digests and the strict configuration schema, and activates
+the release and `/etc/nartctl/host.yaml` in one rollback-capable transaction. A
+failed switch, restart, or compatible-version handshake restores both the prior
+`current` link and prior configuration before restarting the old service. Do
+not install a schema-v2 release/configuration pair through the old schema-v1
+helper.
 
 ### First production Host release
 
@@ -728,6 +731,40 @@ Production `inventory --json` then reported core `ready: true` with the approved
 Firecracker/Jailer `1.15.1`. Production `doctor --json` exited `1` only because
 the non-required Git SSH identity remained in its approved
 `needs-owner-unlock` state; every required check was ready.
+
+### Transactional v0.2.2 upgrade and Controller session
+
+The first schema-v2 transaction used `mise run install:host -- tower v0.2.2`
+from exact source commit `c7439196700cfb5b63e1685b79a9b414dabebadf`. Because
+the repository is private, the owner resolved the read credential from
+1Password only into the M5 installer process; no token crossed SSH or persisted
+in staging. The installer selected immutable release commit
+`927590f591806daabdc08bab30b45dbf2d0150ce`, activated PID `37052`, retained
+`v0.2.1`, and reported no warnings. Its returned configuration digest matched
+the reviewed `deploy/hosts/tower/host.yaml` SHA-256
+`22d44362aa067a3894bf9ae364bcb94557805dbc27fd36c9dbc1acd9101a48e0`.
+Tower had an active, enabled service, an empty installer staging directory, and
+no configuration rollback file after the transaction. The installed
+configuration is `root:nartctl`/`0640` with canonical
+`system_u:object_r:etc_t:s0` labeling.
+
+M5's effective Tailscale packet filter initially omitted Tower as an admitted
+source, even though the direct encrypted peer path was healthy. The tailnet
+policy now contains this least-privilege grant for the outbound Host session:
+
+```json
+{
+	"src": ["100.78.55.86", "fd7a:115c:a1e0::693b:3757"],
+	"dst": ["100.74.237.107", "fd7a:115c:a1e0::df3b:ed6f"],
+	"ip": ["tcp:7443"]
+}
+```
+
+After policy distribution, Tower connected to M5 on TCP `7443` and logged an
+authenticated Controller session for pinned node
+`nibEFqbuvF11CNTRL`. The local status handshake, inventory, capacity, storage,
+KVM, Firecracker, and Jailer checks were ready. The only unavailable doctor
+check remained the non-required `needs-owner-unlock` Git SSH identity.
 
 ### Phase 1 Host readiness candidate
 
