@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nartc/nartctl/internal/host"
+	"github.com/nartc/nartctl/internal/hostsession"
 	"github.com/nartc/nartctl/internal/protocol"
 )
 
@@ -87,14 +89,60 @@ func runServe(arguments []string) error {
 	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	inventory := host.NewInspector().Inspect(inspectionCtx, config)
 	inspectionCancel()
+	bootID, err := host.LoadBootID(host.DefaultBootIDPath)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return (host.Service{
+	statusService := host.Service{
 		Build:           currentBuild(),
 		ProtocolVersion: protocol.Version,
 		SocketPath:      *socketPath,
 		Ready:           func() bool { return inventory.Ready },
-	}).Serve(ctx)
+	}
+	sessionRunner := hostsession.Runner{
+		Client: hostsession.Client{
+			Config: hostsession.Config{
+				URL:                    config.Controller.SessionURL,
+				PinnedControllerNodeID: config.Controller.TailscaleNodeID,
+			},
+			PeerIdentity: hostsession.NewLocalAPIResolver(hostsession.DefaultTailscaleSocketPath),
+		},
+		Hello:  host.NewHello(config, inventory, currentBuild(), bootID),
+		Logger: slog.Default(),
+	}
+	return runServices(ctx, cancel, statusService, sessionRunner)
+}
+
+type serviceResult struct {
+	name string
+	err  error
+}
+
+func runServices(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	statusService host.Service,
+	sessionRunner hostsession.Runner,
+) error {
+	results := make(chan serviceResult, 2)
+	go func() {
+		results <- serviceResult{name: "Host status service", err: statusService.Serve(ctx)}
+	}()
+	go func() {
+		results <- serviceResult{name: "Controller session", err: sessionRunner.Run(ctx)}
+	}()
+	first := <-results
+	cancel()
+	second := <-results
+	if first.err != nil {
+		return fmt.Errorf("%s stopped: %w", first.name, first.err)
+	}
+	if second.err != nil {
+		return fmt.Errorf("%s stopped: %w", second.name, second.err)
+	}
+	return nil
 }
 
 func runStatus(arguments []string) error {

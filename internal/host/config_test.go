@@ -12,6 +12,12 @@ const validConfigYAML = `schemaVersion: 1
 name: tower
 runner: firecracker
 platform: linux-amd64-firecracker-v1
+identity:
+  hostId: bcb79378-96ae-4ad0-a7b7-2801e234b6c4
+  tailscaleNodeId: ntj8rNnjLK11CNTRL
+controller:
+  sessionUrl: ws://m5.tail51915a.ts.net:7443/v1/host-session
+  tailscaleNodeId: nibEFqbuvF11CNTRL
 capacity:
   maxVMs: 3
   maxImageBuilders: 1
@@ -52,6 +58,9 @@ func TestLoadConfigStrictlyDecodesProductionShape(t *testing.T) {
 	}
 	if config.Name != "tower" || config.Runner != "firecracker" || config.Capacity.MaxAllocatedVCPUs != 6 {
 		t.Fatalf("unexpected config: %+v", config)
+	}
+	if config.Identity.HostID != "bcb79378-96ae-4ad0-a7b7-2801e234b6c4" || config.Controller.TailscaleNodeID != "nibEFqbuvF11CNTRL" {
+		t.Fatalf("unexpected session identity config: %+v", config)
 	}
 	if config.GitSSH.AgentSocket != "/home/nartctower/.1password/agent.sock" {
 		t.Fatalf("unexpected agent socket: %q", config.GitSSH.AgentSocket)
@@ -171,6 +180,14 @@ func validTestConfig() Config {
 		Name:          "tower",
 		Runner:        "firecracker",
 		Platform:      "linux-amd64-firecracker-v1",
+		Identity: IdentityConfig{
+			HostID:          "bcb79378-96ae-4ad0-a7b7-2801e234b6c4",
+			TailscaleNodeID: "ntj8rNnjLK11CNTRL",
+		},
+		Controller: ControllerConfig{
+			SessionURL:      "ws://m5.tail51915a.ts.net:7443/v1/host-session",
+			TailscaleNodeID: "nibEFqbuvF11CNTRL",
+		},
 		Capacity: CapacityConfig{
 			MaxVMs:                3,
 			MaxImageBuilders:      1,

@@ -1,0 +1,22 @@
+import { readFile } from "node:fs/promises";
+
+import { SqliteMigrator } from "@effect/sql-sqlite-node";
+import { Effect } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+const loadMigration = Effect.fn("Controller.loadMigration")(function* (name: string) {
+	const sql = yield* SqlClient.SqlClient;
+	const contents = yield* Effect.tryPromise({
+		try: () => readFile(new URL(`./migrations/${name}.sql`, import.meta.url), "utf8"),
+		catch: (cause) => cause,
+	});
+	yield* sql.unsafe<Record<string, unknown>>(contents).withoutTransform;
+});
+
+export const controllerMigrations = SqliteMigrator.fromRecord({
+	"1_bootstrap": loadMigration("0001_bootstrap"),
+});
+
+export const runControllerMigrations = SqliteMigrator.run({
+	loader: controllerMigrations,
+});

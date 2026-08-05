@@ -377,9 +377,27 @@ func decodeExact[T any](data []byte) (T, error) {
 
 func validate(message Message) error {
 	switch value := message.(type) {
+	case ControllerHello:
+		if value.ControllerNodeID == "" || value.AgentVersion == "" {
+			return errors.New("ControllerHello identity or runtime metadata is incomplete")
+		}
 	case HostHello:
+		if value.TailscaleNodeID == "" || value.AgentVersion == "" {
+			return errors.New("HostHello identity or runtime metadata is incomplete")
+		}
+		if value.Platform != "linux-amd64-firecracker-v1" && value.Platform != "darwin-arm64-vfkit-v1" {
+			return fmt.Errorf("unsupported Host platform %q", value.Platform)
+		}
 		if value.Capacity.MaxVMs == 0 {
 			return errors.New("maxVms must be positive")
+		}
+		if value.GitSSHIdentity.DisplayName == "" || value.GitSSHIdentity.PublicKeyFingerprint == "" {
+			return errors.New("HostHello Git SSH identity metadata is incomplete")
+		}
+		switch value.GitSSHIdentity.Readiness {
+		case "ready", "unavailable", "needs-owner-unlock":
+		default:
+			return fmt.Errorf("unsupported Git SSH readiness %q", value.GitSSHIdentity.Readiness)
 		}
 		return validateSequences(
 			value.FirstAvailableSequence,

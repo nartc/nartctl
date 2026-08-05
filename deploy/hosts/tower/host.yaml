@@ -2,6 +2,12 @@ schemaVersion: 1
 name: tower
 runner: firecracker
 platform: linux-amd64-firecracker-v1
+identity:
+  hostId: bcb79378-96ae-4ad0-a7b7-2801e234b6c4
+  tailscaleNodeId: ntj8rNnjLK11CNTRL
+controller:
+  sessionUrl: ws://m5.tail51915a.ts.net:7443/v1/host-session
+  tailscaleNodeId: nibEFqbuvF11CNTRL
 capacity:
   maxVMs: 3
   maxImageBuilders: 1

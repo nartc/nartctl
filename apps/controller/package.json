@@ -3,16 +3,16 @@
 	"private": true,
 	"type": "module",
 	"files": [
-		"dist",
-		"src/migrations"
+		"dist"
 	],
 	"scripts": {
-		"build": "tsc -p tsconfig.build.json",
+		"build": "tsc -p tsconfig.build.json && node ../../tooling/copy-controller-migrations.mjs",
 		"dev": "tsx watch src/main.ts",
 		"typecheck": "tsc -p tsconfig.json --noEmit"
 	},
 	"dependencies": {
 		"@effect/platform-node": "catalog:",
+		"@effect/sql-sqlite-node": "catalog:",
 		"@nartctl/domain": "workspace:*",
 		"@nartctl/protocol": "workspace:*",
 		"effect": "catalog:"

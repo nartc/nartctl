@@ -1,0 +1,18 @@
+{
+	"schemaVersion": 1,
+	"dataDirectory": "/Users/nartc/Library/Application Support/nartctl",
+	"controllerNodeId": "nibEFqbuvF11CNTRL",
+	"agentVersion": "dev",
+	"userApi": {
+		"bindAddress": "127.0.0.1",
+		"port": 7337
+	},
+	"hostSession": {
+		"bindAddress": "100.74.237.107",
+		"port": 7443
+	},
+	"tailscaleLocalApi": {
+		"sharedDirectory": "/Library/Tailscale",
+		"capabilityVersion": 138
+	}
+}

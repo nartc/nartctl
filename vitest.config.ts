@@ -28,7 +28,12 @@ export default defineConfig({
 				extends: true,
 				test: {
 					environment: "node",
-					include: ["packages/**/*.test.ts", "tooling/**/*.test.mjs"],
+					include: [
+						"packages/**/*.test.ts",
+						"apps/cli/**/*.test.ts",
+						"apps/controller/**/*.test.ts",
+						"tooling/**/*.test.mjs",
+					],
 					name: "node",
 				},
 			},
@@ -36,7 +41,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					environment: "jsdom",
-					include: ["apps/**/*.test.{ts,tsx}"],
+					include: ["apps/dashboard/**/*.test.{ts,tsx}"],
 					name: "dashboard",
 					setupFiles: ["./apps/dashboard/test/setup.ts"],
 				},

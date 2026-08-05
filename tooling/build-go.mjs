@@ -66,8 +66,3 @@ for (const application of ["controller", "cli"]) {
 	rmSync(destination, { force: true, recursive: true });
 	cpSync(resolve(repositoryRoot, "apps", application, "dist"), destination, { recursive: true });
 }
-cpSync(
-	resolve(repositoryRoot, "apps/controller/src/migrations"),
-	resolve(outputRoot, "controller/migrations"),
-	{ recursive: true },
-);

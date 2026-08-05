@@ -1,3 +1,4 @@
+import { HostId, NonEmptyString, Platform, Timestamp } from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class ControllerClientError extends Schema.TaggedErrorClass<ControllerClientError>()(
@@ -13,38 +14,61 @@ export class ControllerHealth extends Schema.Class<ControllerHealth>("Controller
 	incarnationId: Schema.String,
 }) {}
 
+export class EnrollHostRequest extends Schema.Class<EnrollHostRequest>("EnrollHostRequest")({
+	hostId: HostId,
+	name: NonEmptyString,
+	tailscaleNodeId: NonEmptyString,
+	platform: Platform,
+}) {}
+
+export class ControllerHostEnrollment extends Schema.Class<ControllerHostEnrollment>(
+	"ControllerHostEnrollment",
+)({
+	hostId: HostId,
+	name: NonEmptyString,
+	tailscaleNodeId: NonEmptyString,
+	platform: Platform,
+	enrollmentState: Schema.Literals(["enrolled", "cordoned", "revoked"]),
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+}) {}
+
 export interface ControllerClient {
 	readonly health: Effect.Effect<ControllerHealth, ControllerClientError>;
+	readonly enrollHost: (
+		input: EnrollHostRequest,
+	) => Effect.Effect<ControllerHostEnrollment, ControllerClientError>;
 }
 
+const requestJson = Effect.fn("ControllerClient.requestJson")(function* (
+	request: Request,
+	operation: string,
+) {
+	const response = yield* Effect.tryPromise({
+		try: () => fetch(request),
+		catch: (cause) => ControllerClientError.make({ operation, detail: String(cause) }),
+	});
+	if (!response.ok) {
+		return yield* ControllerClientError.make({
+			operation,
+			detail: `Controller returned HTTP ${response.status}`,
+		});
+	}
+	return yield* Effect.tryPromise({
+		try: (): Promise<unknown> => response.json(),
+		catch: (cause) => ControllerClientError.make({ operation, detail: String(cause) }),
+	});
+});
+
 export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
-	health: Effect.tryPromise({
-		try: () =>
-			fetch(new URL("health", baseUrl), {
-				credentials: "omit",
-				headers: { Accept: "application/json" },
-				method: "GET",
-			}),
-		catch: (cause) =>
-			ControllerClientError.make({ operation: "health", detail: String(cause) }),
-	}).pipe(
-		Effect.flatMap((response) =>
-			response.ok
-				? Effect.tryPromise({
-						try: (): Promise<unknown> => response.json(),
-						catch: (cause) =>
-							ControllerClientError.make({
-								operation: "health",
-								detail: String(cause),
-							}),
-					})
-				: Effect.fail(
-						ControllerClientError.make({
-							operation: "health",
-							detail: `Controller returned HTTP ${response.status}`,
-						}),
-					),
-		),
+	health: requestJson(
+		new Request(new URL("health", baseUrl), {
+			credentials: "omit",
+			headers: { Accept: "application/json" },
+			method: "GET",
+		}),
+		"health",
+	).pipe(
 		Effect.flatMap((body) =>
 			Schema.decodeUnknownEffect(ControllerHealth)(body, { onExcessProperty: "error" }).pipe(
 				Effect.mapError((error) =>
@@ -53,4 +77,30 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			),
 		),
 	),
+	enrollHost: (input) =>
+		requestJson(
+			new Request(new URL("v1/hosts/enroll", baseUrl), {
+				credentials: "omit",
+				headers: {
+					Accept: "application/json",
+					"Content-Type": "application/json",
+				},
+				method: "POST",
+				body: JSON.stringify(input),
+			}),
+			"enroll-host",
+		).pipe(
+			Effect.flatMap((body) =>
+				Schema.decodeUnknownEffect(ControllerHostEnrollment)(body, {
+					onExcessProperty: "error",
+				}).pipe(
+					Effect.mapError((error) =>
+						ControllerClientError.make({
+							operation: "enroll-host",
+							detail: error.message,
+						}),
+					),
+				),
+			),
+		),
 });

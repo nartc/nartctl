@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +21,7 @@ const (
 
 var (
 	hostNamePattern        = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	randomUUIDPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	sshFingerprintPattern  = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}=$|^SHA256:[A-Za-z0-9+/]{43}$`)
 	firecrackerVersionExpr = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 )
@@ -29,11 +31,23 @@ type Config struct {
 	Name          string            `json:"name" yaml:"name"`
 	Runner        string            `json:"runner" yaml:"runner"`
 	Platform      string            `json:"platform" yaml:"platform"`
+	Identity      IdentityConfig    `json:"identity" yaml:"identity"`
+	Controller    ControllerConfig  `json:"controller" yaml:"controller"`
 	Capacity      CapacityConfig    `json:"capacity" yaml:"capacity"`
 	Storage       StorageConfig     `json:"storage" yaml:"storage"`
 	Firecracker   FirecrackerConfig `json:"firecracker" yaml:"firecracker"`
 	OnePassword   OnePasswordConfig `json:"onePassword" yaml:"onePassword"`
 	GitSSH        GitSSHConfig      `json:"gitSsh" yaml:"gitSsh"`
+}
+
+type IdentityConfig struct {
+	HostID          string `json:"hostId" yaml:"hostId"`
+	TailscaleNodeID string `json:"tailscaleNodeId" yaml:"tailscaleNodeId"`
+}
+
+type ControllerConfig struct {
+	SessionURL      string `json:"sessionUrl" yaml:"sessionUrl"`
+	TailscaleNodeID string `json:"tailscaleNodeId" yaml:"tailscaleNodeId"`
 }
 
 type CapacityConfig struct {
@@ -142,6 +156,12 @@ func (config Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported runner %q", config.Runner)
 	}
+	if err := config.Identity.validate(); err != nil {
+		return fmt.Errorf("identity: %w", err)
+	}
+	if err := config.Controller.validate(); err != nil {
+		return fmt.Errorf("controller: %w", err)
+	}
 	if err := config.Capacity.validate(); err != nil {
 		return fmt.Errorf("capacity: %w", err)
 	}
@@ -155,6 +175,39 @@ func (config Config) Validate() error {
 	}
 	if err := config.GitSSH.validate(); err != nil {
 		return fmt.Errorf("gitSsh: %w", err)
+	}
+	return nil
+}
+
+func (config IdentityConfig) validate() error {
+	if !randomUUIDPattern.MatchString(config.HostID) {
+		return fmt.Errorf("hostId %q must be a random UUID v4", config.HostID)
+	}
+	if strings.TrimSpace(config.TailscaleNodeID) == "" {
+		return errors.New("tailscaleNodeId is empty")
+	}
+	return nil
+}
+
+func (config ControllerConfig) validate() error {
+	if strings.TrimSpace(config.TailscaleNodeID) == "" {
+		return errors.New("tailscaleNodeId is empty")
+	}
+	parsed, err := url.Parse(config.SessionURL)
+	if err != nil {
+		return fmt.Errorf("sessionUrl %q is invalid: %w", config.SessionURL, err)
+	}
+	if parsed.Scheme != "ws" && parsed.Scheme != "wss" {
+		return fmt.Errorf("sessionUrl %q must use ws or wss", config.SessionURL)
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("sessionUrl %q has no host", config.SessionURL)
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("sessionUrl %q cannot contain credentials, query, or fragment", config.SessionURL)
+	}
+	if parsed.Path != "/v1/host-session" {
+		return fmt.Errorf("sessionUrl %q must use /v1/host-session", config.SessionURL)
 	}
 	return nil
 }

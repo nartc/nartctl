@@ -17,6 +17,7 @@ overrides:
 catalog:
   effect: beta
   '@effect/platform-node': beta
+  '@effect/sql-sqlite-node': beta
   '@effect/vitest': beta
   solid-js: ^1.9.0
   vite: ^8.0.0
