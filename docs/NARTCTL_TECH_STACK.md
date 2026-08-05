@@ -559,6 +559,25 @@ commands are not required for this base-materialization step; later Template
 Prepare runs repository code inside a disposable VM under the ordinary Guest,
 network, secret, and hygiene contracts.
 
+The Phase 1 invocation path remains Controller-owned. SQLite stores immutable
+`environment_revisions`, append-only `base_image_builds`, and a monotonic
+`host_desired_revisions` value. The M5-only CLI registers a reviewed Environment
+JSON file and creates or reads a build through the loopback user API. The
+Controller turns each pending record into a `BaseImageBuildIntent` on the
+existing authenticated Host WebSocket; the Host returns an
+`ObservedBaseImage` in its snapshot. Inserting a request and advancing desired
+state are one transaction, as are recording the first terminal observation and
+advancing desired state. A repeated identical terminal observation succeeds
+without another revision, while a changed terminal result fails closed.
+
+The intent carries a repository plus exact OCI digest, platform/architecture,
+resource request, disk size, immutable Environment revision ID, and exact Guest
+release. The Host requires that Guest release to match the trusted Guest and
+builder installed beside the running Host before contacting Docker. Phase 1
+does not interpret the Environment's future preparation list and exposes no
+local mutating Host command; Template Prepare remains the disposable-VM path in
+Phase 3.
+
 ### Prepared-image storage
 
 Prepared Template images are implemented by the Go Host agent as immutable

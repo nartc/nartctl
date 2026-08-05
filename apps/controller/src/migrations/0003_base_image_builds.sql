@@ -1,0 +1,21 @@
+CREATE TABLE base_image_builds (
+	sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+	build_id TEXT NOT NULL UNIQUE,
+	environment_revision_id TEXT NOT NULL REFERENCES environment_revisions(revision_id),
+	host_id TEXT NOT NULL REFERENCES host_enrollments(host_id),
+	platform TEXT NOT NULL,
+	source_image TEXT NOT NULL,
+	architecture TEXT NOT NULL CHECK (architecture IN ('amd64', 'arm64')),
+	guest_version TEXT NOT NULL,
+	disk_size_bytes INTEGER NOT NULL CHECK (disk_size_bytes > 0),
+	vcpus INTEGER NOT NULL CHECK (vcpus > 0),
+	memory_mib INTEGER NOT NULL CHECK (memory_mib > 0),
+	disk_gib INTEGER NOT NULL CHECK (disk_gib > 0),
+	status TEXT NOT NULL CHECK (status IN ('pending', 'succeeded', 'failed')),
+	base_image_id TEXT,
+	disk_digest TEXT,
+	cached INTEGER NOT NULL DEFAULT 0 CHECK (cached IN (0, 1)),
+	detail TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);

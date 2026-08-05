@@ -12,6 +12,9 @@ export type EnvironmentId = typeof EnvironmentId.Type;
 export const EnvironmentRevisionId = randomId("EnvironmentRevisionId");
 export type EnvironmentRevisionId = typeof EnvironmentRevisionId.Type;
 
+export const BaseImageBuildId = randomId("BaseImageBuildId");
+export type BaseImageBuildId = typeof BaseImageBuildId.Type;
+
 export const TemplateId = randomId("TemplateId");
 export type TemplateId = typeof TemplateId.Type;
 

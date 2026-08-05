@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/hostsession"
 	"github.com/nartc/nartctl/internal/protocol"
@@ -105,6 +106,22 @@ func runServe(arguments []string) error {
 		SocketPath:      *socketPath,
 		Ready:           func() bool { return inventory.Ready },
 	}
+	ledger, err := host.NewCapacityLedger(config.Capacity)
+	if err != nil {
+		return fmt.Errorf("configure Host capacity ledger: %w", err)
+	}
+	installed, err := baseimage.LoadInstalledRelease(host.InstalledManifestPath, currentBuild())
+	if err != nil {
+		return err
+	}
+	if installed.ProtocolVersion != protocol.Version {
+		return fmt.Errorf("installed release protocol is %d, running Host requires %d", installed.ProtocolVersion, protocol.Version)
+	}
+	baseImageService, err := baseimage.NewInstalledService(config, currentBuild(), installed, ledger)
+	if err != nil {
+		return err
+	}
+	hello := host.NewHello(config, inventory, currentBuild(), bootID)
 	sessionRunner := hostsession.Runner{
 		Client: hostsession.Client{
 			Config: hostsession.Config{
@@ -113,8 +130,13 @@ func runServe(arguments []string) error {
 			},
 			PeerIdentity: hostsession.NewLocalAPIResolver(hostsession.DefaultTailscaleSocketPath),
 		},
-		Hello:  host.NewHello(config, inventory, currentBuild(), bootID),
+		Hello:  hello,
 		Logger: slog.Default(),
+		Reconciler: baseimage.Reconciler{
+			HostID: hello.HostID, BootID: hello.BootID, Platform: config.Platform,
+			DataDirectory: config.Storage.DataDir, GuestCommit: installed.Commit,
+			GuestProtocol: installed.ProtocolVersion, Builder: baseImageService,
+		},
 	}
 	return runServices(ctx, cancel, statusService, sessionRunner)
 }

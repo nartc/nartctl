@@ -19,6 +19,7 @@ it.effect("parses the reviewed Host enrollment command", () =>
 		]);
 
 		assert.strictEqual(command._tag, "EnrollHost");
+		if (command._tag !== "EnrollHost") return assert.fail("expected EnrollHost");
 		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7337/");
 		assert.strictEqual(command.input.name, "tower");
 	}),
@@ -35,6 +36,7 @@ it.effect("parses name-based Host unenrollment with an explicit Controller", () 
 		]);
 
 		assert.strictEqual(command._tag, "UnenrollHost");
+		if (command._tag !== "UnenrollHost") return assert.fail("expected UnenrollHost");
 		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7440/");
 		assert.strictEqual(command.input.name, "tower");
 	}),
@@ -52,5 +54,72 @@ it.effect("rejects malformed Host unenrollment arguments", () =>
 
 		assert.strictEqual(error._tag, "CliUsageError");
 		assert.include(error.detail, "nartctl host unenroll <host>");
+	}),
+);
+
+it.effect("parses Environment registration from a reviewed file", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"environment",
+			"register",
+			"deploy/environments/debian-13-slim.json",
+			"--controller",
+			"http://127.0.0.1:7440/",
+		]);
+
+		assert.strictEqual(command._tag, "RegisterEnvironmentRevision");
+		if (command._tag !== "RegisterEnvironmentRevision") {
+			return assert.fail("expected RegisterEnvironmentRevision");
+		}
+		assert.strictEqual(command.filePath, "deploy/environments/debian-13-slim.json");
+		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7440/");
+	}),
+);
+
+it.effect("parses a resource-bounded base-image build", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"image",
+			"build",
+			"--environment-revision-id",
+			"20202020-2020-4020-8020-202020202020",
+			"--host",
+			"tower",
+			"--disk-gib",
+			"4",
+			"--vcpus",
+			"2",
+			"--memory-mib",
+			"2048",
+		]);
+
+		assert.strictEqual(command._tag, "StartBaseImageBuild");
+		if (command._tag !== "StartBaseImageBuild") {
+			return assert.fail("expected StartBaseImageBuild");
+		}
+		assert.strictEqual(
+			command.input.environmentRevisionId,
+			"20202020-2020-4020-8020-202020202020",
+		);
+		assert.strictEqual(command.input.hostName, "tower");
+		assert.strictEqual(command.input.diskGiB, 4);
+		assert.strictEqual(command.input.vcpus, 2);
+		assert.strictEqual(command.input.memoryMiB, 2048);
+	}),
+);
+
+it.effect("parses exact base-image build lookup", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"image",
+			"get",
+			"10101010-1010-4010-8010-101010101010",
+		]);
+
+		assert.strictEqual(command._tag, "GetBaseImageBuild");
+		if (command._tag !== "GetBaseImageBuild") {
+			return assert.fail("expected GetBaseImageBuild");
+		}
+		assert.strictEqual(command.buildId, "10101010-1010-4010-8010-101010101010");
 	}),
 );

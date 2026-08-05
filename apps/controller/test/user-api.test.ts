@@ -6,7 +6,7 @@ import { assert, layer } from "@effect/vitest";
 import { IncarnationId } from "@nartctl/domain";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/unstable/http";
-
+import { BaseImageBuild, BaseImageStoreLive } from "../src/base-images.js";
 import { HostEnrollmentStoreLive } from "../src/enrollment.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { userApiRoutes } from "../src/user-api.js";
@@ -20,11 +20,12 @@ const dataLayer = Layer.merge(
 	Layer.effectDiscard(runControllerMigrations).pipe(Layer.provide(sqlLayer)),
 );
 const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
+const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 const serverLayer = NodeHttpServer.layer(createServer, {
 	host: "127.0.0.1",
 	port: 0,
 });
-const dependencies = Layer.merge(serverLayer, enrollmentLayer);
+const dependencies = Layer.mergeAll(serverLayer, enrollmentLayer, baseImageLayer);
 const testLayer = HttpRouter.serve(userApiRoutes(incarnationId), {
 	disableLogger: true,
 }).pipe(Layer.provideMerge(dependencies));
@@ -96,6 +97,99 @@ layer(testLayer)("Controller user API", (it) => {
 				}),
 			);
 			assert.strictEqual(missingResponse.status, 404);
+		}),
+	);
+
+	it.effect("registers an Environment and starts an observable base-image build", () =>
+		Effect.gen(function* () {
+			const server = yield* HttpServer.HttpServer;
+			if (server.address._tag !== "TcpAddress") {
+				return assert.fail("expected TCP test server");
+			}
+			const baseUrl = `http://127.0.0.1:${server.address.port}`;
+			const host = {
+				hostId: "41414141-4141-4141-8141-414141414141",
+				name: "image-host",
+				tailscaleNodeId: "imageHost111CNTRL",
+				platform: "linux-amd64-firecracker-v1",
+			};
+			const enrollmentResponse = yield* Effect.tryPromise(() =>
+				fetch(`${baseUrl}/v1/hosts/enroll`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(host),
+				}),
+			);
+			assert.strictEqual(enrollmentResponse.status, 200);
+
+			const environment = {
+				environmentId: "30303030-3030-4030-8030-303030303030",
+				revisionId: "20202020-2020-4020-8020-202020202020",
+				revision: 1,
+				name: "debian-13-slim",
+				variants: [
+					{
+						platform: "linux-amd64-firecracker-v1",
+						baseImageSource: "docker.io/library/debian",
+						baseImageDigest:
+							"sha256:32ccbb2ff8fdcb839bbe9c03c33e4e962b51fe8859249f821638d674b0b88d66",
+						guestVersion: "v0.3.1",
+						preparation: [],
+					},
+				],
+			};
+			const environmentResponse = yield* Effect.tryPromise(() =>
+				fetch(`${baseUrl}/v1/environments/revisions`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(environment),
+				}),
+			);
+			assert.strictEqual(environmentResponse.status, 200);
+
+			const buildResponse = yield* Effect.tryPromise(() =>
+				fetch(`${baseUrl}/v1/base-images/builds`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						environmentRevisionId: environment.revisionId,
+						hostName: host.name,
+						diskGiB: 4,
+						vcpus: 2,
+						memoryMiB: 2048,
+					}),
+				}),
+			);
+			assert.strictEqual(buildResponse.status, 202);
+			const buildBody = yield* Effect.tryPromise(
+				(): Promise<unknown> => buildResponse.json(),
+			);
+			const build = yield* Schema.decodeUnknownEffect(BaseImageBuild)(buildBody, {
+				onExcessProperty: "error",
+			});
+			assert.strictEqual(build.environmentRevisionId, environment.revisionId);
+			assert.strictEqual(build.hostId, host.hostId);
+			assert.strictEqual(build.status, "pending");
+			assert.strictEqual(build.architecture, "amd64");
+			const variant = environment.variants[0];
+			if (variant === undefined) return assert.fail("expected Environment variant");
+			assert.strictEqual(
+				build.sourceImage,
+				`${variant.baseImageSource}@${variant.baseImageDigest}`,
+			);
+
+			const getResponse = yield* Effect.tryPromise(() =>
+				fetch(`${baseUrl}/v1/base-images/builds/${build.buildId}`),
+			);
+			assert.strictEqual(getResponse.status, 200);
+			const persistedBody = yield* Effect.tryPromise(
+				(): Promise<unknown> => getResponse.json(),
+			);
+			const persisted = yield* Schema.decodeUnknownEffect(BaseImageBuild)(persistedBody, {
+				onExcessProperty: "error",
+			});
+			assert.strictEqual(persisted.buildId, build.buildId);
+			assert.strictEqual(persisted.status, "pending");
 		}),
 	);
 });

@@ -13,14 +13,17 @@ import (
 )
 
 const (
-	Version                = 1
+	Version                = 2
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
 var (
-	uuidV4Pattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	gitCommitRegex = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	sha256Pattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	uuidV4Pattern             = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	gitCommitRegex            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sha256Pattern             = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	baseImageIDPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	digestImageReferenceRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`)
+	releaseVersionPattern     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$`)
 )
 
 type Message interface {
@@ -123,6 +126,33 @@ type HostHello struct {
 
 func (HostHello) messageTag() string { return "HostHello" }
 
+type BaseImageBuildIntent struct {
+	BuildID               RandomID        `json:"buildId"`
+	EnvironmentRevisionID RandomID        `json:"environmentRevisionId"`
+	SourceImage           string          `json:"sourceImage"`
+	Platform              string          `json:"platform"`
+	Architecture          string          `json:"architecture"`
+	GuestVersion          string          `json:"guestVersion"`
+	DiskSizeBytes         uint64          `json:"diskSizeBytes"`
+	Resources             ResourceRequest `json:"resources"`
+}
+
+type ResourceRequest struct {
+	VCPUs     uint64 `json:"vcpus"`
+	MemoryMiB uint64 `json:"memoryMiB"`
+	DiskGiB   uint64 `json:"diskGiB"`
+}
+
+type ObservedBaseImage struct {
+	BuildID               RandomID      `json:"buildId"`
+	EnvironmentRevisionID RandomID      `json:"environmentRevisionId"`
+	Status                string        `json:"status"`
+	BaseImageID           string        `json:"baseImageId,omitempty"`
+	DiskDigest            *Sha256Digest `json:"diskDigest,omitempty"`
+	Cached                bool          `json:"cached"`
+	Detail                string        `json:"detail"`
+}
+
 type WorkOrder struct {
 	ID                    RandomID          `json:"id"`
 	CreatedAt             Timestamp         `json:"createdAt"`
@@ -169,33 +199,35 @@ type ExecutionEpoch struct {
 }
 
 type DesiredState struct {
-	Tag                string           `json:"_tag"`
-	ProtocolVersion    int              `json:"protocolVersion"`
-	IncarnationID      RandomID         `json:"incarnationId"`
-	Revision           uint64           `json:"revision"`
-	AcceptedWorkOrders []WorkOrder      `json:"acceptedWorkOrders"`
-	Sandboxes          []Sandbox        `json:"sandboxes"`
-	AgentRunIDs        []RandomID       `json:"agentRunIds"`
-	ExecutionEpochs    []ExecutionEpoch `json:"executionEpochs"`
-	Cancellations      []RandomID       `json:"cancellations"`
-	InputEnvelopeRefs  []string         `json:"inputEnvelopeRefs"`
+	Tag                string                 `json:"_tag"`
+	ProtocolVersion    int                    `json:"protocolVersion"`
+	IncarnationID      RandomID               `json:"incarnationId"`
+	Revision           uint64                 `json:"revision"`
+	AcceptedWorkOrders []WorkOrder            `json:"acceptedWorkOrders"`
+	Sandboxes          []Sandbox              `json:"sandboxes"`
+	AgentRunIDs        []RandomID             `json:"agentRunIds"`
+	ExecutionEpochs    []ExecutionEpoch       `json:"executionEpochs"`
+	Cancellations      []RandomID             `json:"cancellations"`
+	InputEnvelopeRefs  []string               `json:"inputEnvelopeRefs"`
+	BaseImageBuilds    []BaseImageBuildIntent `json:"baseImageBuilds"`
 }
 
 func (DesiredState) messageTag() string { return "DesiredState" }
 
 type ObservedSnapshot struct {
-	Tag                      string           `json:"_tag"`
-	ProtocolVersion          int              `json:"protocolVersion"`
-	HostID                   RandomID         `json:"hostId"`
-	BootID                   RandomID         `json:"bootId"`
-	AcceptedWorkOrderIDs     []RandomID       `json:"acceptedWorkOrderIds"`
-	Sandboxes                []Sandbox        `json:"sandboxes"`
-	ExecutionEpochs          []ExecutionEpoch `json:"executionEpochs"`
-	ActiveProcessIDs         []uint64         `json:"activeProcessIds"`
-	FreeDiskBytes            uint64           `json:"freeDiskBytes"`
-	FirstAvailableSequence   uint64           `json:"firstAvailableSequence"`
-	LastProducedSequence     uint64           `json:"lastProducedSequence"`
-	LastAcknowledgedSequence uint64           `json:"lastAcknowledgedSequence"`
+	Tag                      string              `json:"_tag"`
+	ProtocolVersion          int                 `json:"protocolVersion"`
+	HostID                   RandomID            `json:"hostId"`
+	BootID                   RandomID            `json:"bootId"`
+	AcceptedWorkOrderIDs     []RandomID          `json:"acceptedWorkOrderIds"`
+	Sandboxes                []Sandbox           `json:"sandboxes"`
+	ExecutionEpochs          []ExecutionEpoch    `json:"executionEpochs"`
+	ActiveProcessIDs         []uint64            `json:"activeProcessIds"`
+	FreeDiskBytes            uint64              `json:"freeDiskBytes"`
+	FirstAvailableSequence   uint64              `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64              `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64              `json:"lastAcknowledgedSequence"`
+	BaseImages               []ObservedBaseImage `json:"baseImages"`
 }
 
 func (ObservedSnapshot) messageTag() string { return "ObservedSnapshot" }
@@ -518,15 +550,80 @@ func validate(message Message) error {
 			return errors.New("Guest command output is not nonempty base64 data")
 		}
 	case ObservedSnapshot:
+		if value.BaseImages == nil {
+			return errors.New("ObservedSnapshot baseImages must be an array")
+		}
+		for _, image := range value.BaseImages {
+			if err := validateObservedBaseImage(image); err != nil {
+				return err
+			}
+		}
 		return validateSequences(
 			value.FirstAvailableSequence,
 			value.LastProducedSequence,
 			value.LastAcknowledgedSequence,
 		)
+	case DesiredState:
+		if value.BaseImageBuilds == nil {
+			return errors.New("DesiredState baseImageBuilds must be an array")
+		}
+		for _, build := range value.BaseImageBuilds {
+			if err := validateBaseImageBuildIntent(build); err != nil {
+				return err
+			}
+		}
 	case DialRequest:
 		if value.Port == 0 {
 			return errors.New("port must be positive")
 		}
+	}
+	return nil
+}
+
+func validateBaseImageBuildIntent(build BaseImageBuildIntent) error {
+	if !digestImageReferenceRegex.MatchString(build.SourceImage) {
+		return errors.New("base-image source must be a lowercase repository@sha256 digest reference")
+	}
+	if !releaseVersionPattern.MatchString(build.GuestVersion) {
+		return errors.New("base-image Guest version is invalid")
+	}
+	switch build.Platform {
+	case "linux-amd64-firecracker-v1":
+		if build.Architecture != "amd64" {
+			return errors.New("Firecracker base-image intent requires amd64")
+		}
+	case "darwin-arm64-vfkit-v1":
+		if build.Architecture != "arm64" {
+			return errors.New("vfkit base-image intent requires arm64")
+		}
+	default:
+		return fmt.Errorf("unsupported base-image platform %q", build.Platform)
+	}
+	const maximumDiskBytes = uint64(256 * 1024 * 1024 * 1024)
+	if build.DiskSizeBytes < 64*1024*1024 || build.DiskSizeBytes > maximumDiskBytes {
+		return errors.New("base-image disk size is outside the supported range")
+	}
+	if build.Resources.VCPUs == 0 || build.Resources.MemoryMiB == 0 || build.Resources.DiskGiB == 0 {
+		return errors.New("base-image resources must be positive")
+	}
+	return nil
+}
+
+func validateObservedBaseImage(image ObservedBaseImage) error {
+	if image.Detail == "" || len(image.Detail) > 4096 {
+		return errors.New("observed base-image detail is empty or exceeds 4096 bytes")
+	}
+	switch image.Status {
+	case "succeeded":
+		if !baseImageIDPattern.MatchString(image.BaseImageID) || image.DiskDigest == nil {
+			return errors.New("successful observed base image has an invalid identity")
+		}
+	case "failed":
+		if image.BaseImageID != "" || image.DiskDigest != nil || image.Cached {
+			return errors.New("failed observed base image contains success metadata")
+		}
+	default:
+		return fmt.Errorf("unsupported observed base-image status %q", image.Status)
 	}
 	return nil
 }

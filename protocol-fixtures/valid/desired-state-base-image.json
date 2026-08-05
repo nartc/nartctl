@@ -1,0 +1,28 @@
+{
+	"_tag": "DesiredState",
+	"protocolVersion": 2,
+	"incarnationId": "99999999-9999-4999-8999-999999999999",
+	"revision": 1,
+	"acceptedWorkOrders": [],
+	"sandboxes": [],
+	"agentRunIds": [],
+	"executionEpochs": [],
+	"cancellations": [],
+	"inputEnvelopeRefs": [],
+	"baseImageBuilds": [
+		{
+			"buildId": "10101010-1010-4010-8010-101010101010",
+			"environmentRevisionId": "20202020-2020-4020-8020-202020202020",
+			"sourceImage": "docker.io/library/debian@sha256:32ccbb2ff8fdcb839bbe9c03c33e4e962b51fe8859249f821638d674b0b88d66",
+			"platform": "linux-amd64-firecracker-v1",
+			"architecture": "amd64",
+			"guestVersion": "v0.3.1",
+			"diskSizeBytes": 4294967296,
+			"resources": {
+				"vcpus": 2,
+				"memoryMiB": 2048,
+				"diskGiB": 4
+			}
+		}
+	]
+}

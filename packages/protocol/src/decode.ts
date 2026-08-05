@@ -35,6 +35,37 @@ const validateMessage = Effect.fn("Protocol.validateMessage")(function* (message
 			detail: "Host sequence cursors are inconsistent",
 		});
 	}
+	if (message._tag === "ObservedSnapshot") {
+		for (const image of message.baseImages) {
+			if (
+				(image.status === "succeeded" &&
+					(image.baseImageId === undefined || image.diskDigest === undefined)) ||
+				(image.status === "failed" &&
+					(image.baseImageId !== undefined ||
+						image.diskDigest !== undefined ||
+						image.cached))
+			) {
+				return yield* ProtocolDecodeError.make({
+					reason: "invalid-message",
+					detail: "Observed base-image status does not match its result metadata",
+				});
+			}
+		}
+	}
+	if (message._tag === "DesiredState") {
+		for (const build of message.baseImageBuilds) {
+			if (
+				(build.platform === "linux-amd64-firecracker-v1" &&
+					build.architecture !== "amd64") ||
+				(build.platform === "darwin-arm64-vfkit-v1" && build.architecture !== "arm64")
+			) {
+				return yield* ProtocolDecodeError.make({
+					reason: "invalid-message",
+					detail: "Base-image platform and architecture do not match",
+				});
+			}
+		}
+	}
 	return message;
 });
 

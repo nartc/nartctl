@@ -172,6 +172,19 @@ func TestServiceRejectsDigestMismatchBeforeCreatingContainer(t *testing.T) {
 	}
 }
 
+func TestServiceRejectsGuestVersionDifferentFromInstalledRelease(t *testing.T) {
+	t.Parallel()
+
+	service, engine, _, request := makeServiceFixture(t)
+	request.GuestVersion = "v9.9.9"
+	if _, err := service.Build(context.Background(), request); err == nil || !strings.Contains(err.Error(), "does not match installed release") {
+		t.Fatalf("unexpected Guest version result: %v", err)
+	}
+	if len(engine.events) != 0 {
+		t.Fatal("Guest version mismatch contacted Docker")
+	}
+}
+
 func TestServiceCleansPrivateBuildAfterBuilderFailure(t *testing.T) {
 	t.Parallel()
 

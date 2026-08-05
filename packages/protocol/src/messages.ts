@@ -1,7 +1,9 @@
 import {
 	AgentRunId,
 	AttemptId,
+	BaseImageBuildId,
 	BootId,
+	EnvironmentRevisionId,
 	ExecutionEpoch,
 	ExecutionEpochId,
 	FencingToken,
@@ -24,7 +26,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -56,6 +58,58 @@ export class HostHello extends Schema.TaggedClass<HostHello>()("HostHello", {
 	lastAcknowledgedSequence: NonNegativeInteger,
 }) {}
 
+const ExactBaseImageSource = NonEmptyString.pipe(
+	Schema.check(
+		Schema.isPattern(/^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/, {
+			expected: "a lowercase repository@sha256 digest reference",
+		}),
+	),
+);
+const GuestReleaseVersion = NonEmptyString.pipe(
+	Schema.check(
+		Schema.isPattern(/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/, {
+			expected: "a semantic release tag",
+		}),
+	),
+);
+const BaseImageDiskSizeBytes = PositiveInteger.pipe(
+	Schema.check(Schema.isGreaterThanOrEqualTo(64 * 1024 * 1024)),
+	Schema.check(Schema.isLessThanOrEqualTo(256 * 1024 * 1024 * 1024)),
+);
+
+export class BaseImageBuildIntent extends Schema.Class<BaseImageBuildIntent>(
+	"BaseImageBuildIntent",
+)({
+	buildId: BaseImageBuildId,
+	environmentRevisionId: EnvironmentRevisionId,
+	sourceImage: ExactBaseImageSource,
+	platform: Platform,
+	architecture: Schema.Literals(["amd64", "arm64"]),
+	guestVersion: GuestReleaseVersion,
+	diskSizeBytes: BaseImageDiskSizeBytes,
+	resources: Schema.Struct({
+		vcpus: PositiveInteger,
+		memoryMiB: PositiveInteger,
+		diskGiB: PositiveInteger,
+	}),
+}) {}
+
+export class ObservedBaseImage extends Schema.Class<ObservedBaseImage>("ObservedBaseImage")({
+	buildId: BaseImageBuildId,
+	environmentRevisionId: EnvironmentRevisionId,
+	status: Schema.Literals(["succeeded", "failed"]),
+	baseImageId: Schema.optionalKey(
+		NonEmptyString.pipe(
+			Schema.check(
+				Schema.isPattern(/^[0-9a-f]{64}$/, { expected: "a base-image compatibility ID" }),
+			),
+		),
+	),
+	diskDigest: Schema.optionalKey(Sha256Digest),
+	cached: Schema.Boolean,
+	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
+}) {}
+
 export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredState", {
 	protocolVersion: ProtocolVersion,
 	incarnationId: IncarnationId,
@@ -66,6 +120,7 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	executionEpochs: Schema.Array(ExecutionEpoch),
 	cancellations: Schema.Array(WorkOrderId),
 	inputEnvelopeRefs: Schema.Array(NonEmptyString),
+	baseImageBuilds: Schema.Array(BaseImageBuildIntent),
 }) {}
 
 export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("ObservedSnapshot", {
@@ -80,6 +135,7 @@ export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("Ob
 	firstAvailableSequence: NonNegativeInteger,
 	lastProducedSequence: NonNegativeInteger,
 	lastAcknowledgedSequence: NonNegativeInteger,
+	baseImages: Schema.Array(ObservedBaseImage),
 }) {}
 
 export class GuestHello extends Schema.TaggedClass<GuestHello>()("GuestHello", {

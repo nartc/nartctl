@@ -912,6 +912,60 @@ command still exited `1` solely because the optional Git SSH identity was in its
 approved `needs-owner-unlock` state. Release retention contained the active
 `v0.3.1` and immediately preceding successful `v0.2.2` releases.
 
+#### Phase 1 Controller-driven base-image drill
+
+The first end-to-end base-image reconciliation requires release `v0.4.0`
+because the Controller, CLI, Host desired-state loop, and installed Host/Guest
+pair must all carry the same new protocol-v2 contract. Install both M5 and Tower from that
+exact immutable release before registering the reviewed Environment. Do not run
+the source-tree CLI against an older installed Controller or request an older
+Guest version from the upgraded Host.
+
+The reviewed input is
+`deploy/environments/debian-13-slim-v0.4.0.json`. It pins Debian's AMD64 OCI
+source by digest, selects `linux-amd64-firecracker-v1`, carries stable random
+Environment/revision IDs, and requests the exact `v0.4.0` Guest. It contains no
+secret and no preparation commands. From M5, with the installed Controller
+running and Tower enrolled and connected:
+
+```sh
+nartctl environment register \
+  /absolute/path/to/nartctl/deploy/environments/debian-13-slim-v0.4.0.json
+
+nartctl image build \
+  --environment-revision-id 460f428e-d2e5-433f-83e2-799d450edf10 \
+  --host tower \
+  --disk-gib 4 \
+  --vcpus 2 \
+  --memory-mib 2048
+```
+
+Registration is immutable and idempotent: replaying identical content returns
+the existing revision, while reusing either immutable identity for different
+content is a conflict. The build response is `pending` and supplies its random
+`buildId`. Poll only that identifier:
+
+```sh
+nartctl image get <build-id>
+```
+
+Success must report `status: "succeeded"`, the Host-local content-addressed
+`baseImageId`, a `sha256:` disk digest, and whether a previously validated cache
+entry was reused. The artifact remains private under Tower's
+`/var/lib/nartctl/images/base/<baseImageId>/`; it is not uploaded to GitHub or
+copied to M5. A failure is terminal and includes bounded diagnostic detail. The
+Host's hard capacity ledger remains authoritative, and a Guest-version,
+platform, source-digest, Docker, builder, disk, or publication mismatch fails
+closed before the Controller removes the intent.
+
+The Controller sends build work only through the authenticated outbound Host
+session. There is no Tower-side build command, direct Docker instruction in the
+operator workflow, project recipe execution, Template preparation, or Git/SSH
+dependency in this drill. After the live result is recorded, repeat the same
+build request once: it receives a new request ID but must return the same
+content-addressed `baseImageId` with `cached: true` after validating the retained
+manifest and disk.
+
 The approved Tower service identity is the `nartctl` system user and primary
 group, with `/var/lib/nartctl` as its home/state directory,
 `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group. Root owns

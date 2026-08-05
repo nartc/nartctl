@@ -1,4 +1,16 @@
-import { HostId, NonEmptyString, Platform, Timestamp } from "@nartctl/domain";
+import {
+	BaseImageBuildId,
+	EnvironmentId,
+	EnvironmentRevision,
+	EnvironmentRevisionId,
+	EnvironmentVariant,
+	HostId,
+	NonEmptyString,
+	Platform,
+	PositiveInteger,
+	Sha256Digest,
+	Timestamp,
+} from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class ControllerClientError extends Schema.TaggedErrorClass<ControllerClientError>()(
@@ -25,6 +37,51 @@ export class UnenrollHostRequest extends Schema.Class<UnenrollHostRequest>("Unen
 	name: NonEmptyString,
 }) {}
 
+export class RegisterEnvironmentRevisionRequest extends Schema.Class<RegisterEnvironmentRevisionRequest>(
+	"RegisterEnvironmentRevisionRequest",
+)({
+	environmentId: EnvironmentId,
+	revisionId: EnvironmentRevisionId,
+	revision: PositiveInteger,
+	name: NonEmptyString,
+	variants: Schema.Array(EnvironmentVariant),
+}) {}
+
+export class StartBaseImageBuildRequest extends Schema.Class<StartBaseImageBuildRequest>(
+	"StartBaseImageBuildRequest",
+)({
+	environmentRevisionId: EnvironmentRevisionId,
+	hostName: NonEmptyString,
+	diskGiB: PositiveInteger,
+	vcpus: PositiveInteger,
+	memoryMiB: PositiveInteger,
+}) {}
+
+export class ControllerBaseImageBuild extends Schema.Class<ControllerBaseImageBuild>(
+	"ControllerBaseImageBuild",
+)({
+	buildId: BaseImageBuildId,
+	environmentRevisionId: EnvironmentRevisionId,
+	hostId: HostId,
+	platform: Platform,
+	sourceImage: NonEmptyString,
+	architecture: Schema.Literals(["amd64", "arm64"]),
+	guestVersion: NonEmptyString,
+	diskSizeBytes: PositiveInteger,
+	resources: Schema.Struct({
+		vcpus: PositiveInteger,
+		memoryMiB: PositiveInteger,
+		diskGiB: PositiveInteger,
+	}),
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	baseImageId: Schema.optionalKey(NonEmptyString),
+	diskDigest: Schema.optionalKey(Sha256Digest),
+	cached: Schema.Boolean,
+	detail: NonEmptyString,
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+}) {}
+
 export class ControllerHostEnrollment extends Schema.Class<ControllerHostEnrollment>(
 	"ControllerHostEnrollment",
 )({
@@ -45,6 +102,15 @@ export interface ControllerClient {
 	readonly unenrollHost: (
 		input: UnenrollHostRequest,
 	) => Effect.Effect<ControllerHostEnrollment, ControllerClientError>;
+	readonly registerEnvironmentRevision: (
+		input: RegisterEnvironmentRevisionRequest,
+	) => Effect.Effect<EnvironmentRevision, ControllerClientError>;
+	readonly startBaseImageBuild: (
+		input: StartBaseImageBuildRequest,
+	) => Effect.Effect<ControllerBaseImageBuild, ControllerClientError>;
+	readonly getBaseImageBuild: (
+		buildId: typeof BaseImageBuildId.Type,
+	) => Effect.Effect<ControllerBaseImageBuild, ControllerClientError>;
 }
 
 const requestJson = Effect.fn("ControllerClient.requestJson")(function* (
@@ -77,6 +143,32 @@ const decodeHostEnrollment = (operation: string) => (body: unknown) =>
 				detail: error.message,
 			}),
 		),
+	);
+
+const decodeResponse =
+	<A, I>(schema: Schema.Codec<A, I>, operation: string) =>
+	(body: unknown) =>
+		Schema.decodeUnknownEffect(schema)(body, { onExcessProperty: "error" }).pipe(
+			Effect.mapError((error) =>
+				ControllerClientError.make({
+					operation,
+					detail: error.message,
+				}),
+			),
+		);
+
+const jsonPost = (url: URL, body: object, operation: string) =>
+	requestJson(
+		new Request(url, {
+			credentials: "omit",
+			headers: {
+				Accept: "application/json",
+				"Content-Type": "application/json",
+			},
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+		operation,
 	);
 
 export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
@@ -122,4 +214,25 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			}),
 			"unenroll-host",
 		).pipe(Effect.flatMap(decodeHostEnrollment("unenroll-host"))),
+	registerEnvironmentRevision: (input) =>
+		jsonPost(
+			new URL("v1/environments/revisions", baseUrl),
+			input,
+			"register-environment-revision",
+		).pipe(
+			Effect.flatMap(decodeResponse(EnvironmentRevision, "register-environment-revision")),
+		),
+	startBaseImageBuild: (input) =>
+		jsonPost(new URL("v1/base-images/builds", baseUrl), input, "start-base-image-build").pipe(
+			Effect.flatMap(decodeResponse(ControllerBaseImageBuild, "start-base-image-build")),
+		),
+	getBaseImageBuild: (buildId) =>
+		requestJson(
+			new Request(new URL(`v1/base-images/builds/${buildId}`, baseUrl), {
+				credentials: "omit",
+				headers: { Accept: "application/json" },
+				method: "GET",
+			}),
+			"get-base-image-build",
+		).pipe(Effect.flatMap(decodeResponse(ControllerBaseImageBuild, "get-base-image-build"))),
 });

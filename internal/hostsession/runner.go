@@ -21,6 +21,12 @@ type Runner struct {
 	Logger                *slog.Logger
 	InitialReconnectDelay time.Duration
 	MaximumReconnectDelay time.Duration
+	Reconciler            Reconciler
+	PollInterval          time.Duration
+}
+
+type Reconciler interface {
+	Reconcile(context.Context, protocol.DesiredState) (protocol.ObservedSnapshot, error)
 }
 
 func (runner Runner) Run(ctx context.Context) error {
@@ -55,7 +61,11 @@ func (runner Runner) Run(ctx context.Context) error {
 				"incarnationId", session.ControllerHello.IncarnationID,
 			)
 			delay = initialDelay
-			err = session.Wait(ctx)
+			if runner.Reconciler == nil {
+				err = session.Wait(ctx)
+			} else {
+				err = runner.synchronize(ctx, session)
+			}
 			_ = session.Close()
 		}
 		if ctx.Err() != nil {
@@ -79,6 +89,38 @@ func (runner Runner) Run(ctx context.Context) error {
 			if delay > maximumDelay {
 				delay = maximumDelay
 			}
+		}
+	}
+}
+
+func (runner Runner) synchronize(ctx context.Context, session *Session) error {
+	pollInterval := runner.PollInterval
+	if pollInterval == 0 {
+		pollInterval = time.Second
+	}
+	if pollInterval < 0 {
+		return errors.New("Host desired-state poll interval is invalid")
+	}
+	for {
+		desired, err := session.ReadDesired(ctx)
+		if err != nil {
+			return err
+		}
+		observed, err := runner.Reconciler.Reconcile(ctx, desired)
+		if err != nil {
+			return fmt.Errorf("reconcile Controller desired state: %w", err)
+		}
+		if err := session.WriteObserved(ctx, observed); err != nil {
+			return err
+		}
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
 }

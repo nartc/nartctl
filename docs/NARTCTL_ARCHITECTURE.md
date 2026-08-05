@@ -1107,6 +1107,17 @@ when Prepare is expensive. Retained writable disks instead use the declared
 Guest protocol compatibility window for recovery. Broader prepared-image reuse
 is an optimization only after measurements justify a safe agent-update design.
 
+Phase 1 pulls forward only the minimum Controller-owned Environment path needed
+to prove base-disk construction on Tower. The Controller stores immutable
+Environment revisions and base-image build records in SQLite, advances a
+per-Host desired-state revision in the same transaction as each state change,
+and sends exact-digest build intents over the already authenticated Host
+session. The Host reports a terminal observation and the Controller removes the
+intent by advancing desired state again. Repeated identical observations are
+idempotent. This slice does not execute Environment preparation commands, create
+Template revisions, or introduce another Host mutation channel; disposable-VM
+Prepare remains Phase 3.
+
 `ImageDiskBackend.clone` must produce a standalone writable Sandbox disk. It may
 use a full copy or a filesystem reflink/clone whose lifetime is independent of
 the prepared-image pathname, but removing the prepared image must never make an
@@ -2754,6 +2765,9 @@ Each phase ends with a real operator path and a recovery test.
 - Enroll tower and maintain an authenticated outbound session.
 - Bind enrollment to tower's Tailscale stable node/device ID and prove un-enrollment and
   stolen-node rejection.
+- Register the reviewed immutable AMD64 Environment revision on the Controller,
+  request its base image through the loopback owner API, and reconcile that
+  request over Tower's authenticated desired/observed Host session.
 - Through Tower's qualified rootless Docker engine, materialize the pinned AMD64
   OCI base with the installed networkless builder, prepare/clone the resulting
   simple image, boot Firecracker, handshake with Guest agent, run a command,

@@ -23,7 +23,7 @@ const main = Effect.fn("Installer.main")(function* () {
 	const result = yield* installLinuxHostRelease({
 		host,
 		hostConfigPath: fileURLToPath(new URL("../deploy/hosts/tower/host.yaml", import.meta.url)),
-		protocolVersion: 1,
+		protocolVersion: 2,
 		source: {
 			apiBaseUrl: new URL("https://api.github.com/"),
 			owner: "nartc",

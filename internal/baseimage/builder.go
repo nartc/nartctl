@@ -167,6 +167,13 @@ func (service Service) validate(request BuildRequest) (imagebuilder.Request, err
 	if err := imagebuilder.ValidateBuilderIdentity(service.Builder.Identity); err != nil {
 		return imagebuilder.Request{}, err
 	}
+	if request.GuestVersion != service.Builder.Identity.Version {
+		return imagebuilder.Request{}, fmt.Errorf(
+			"requested Guest version %q does not match installed release %q",
+			request.GuestVersion,
+			service.Builder.Identity.Version,
+		)
+	}
 	if len(request.SourceImage) == 0 || len(request.SourceImage) > MaximumSourceReferenceBytes || !digestReferencePattern.MatchString(request.SourceImage) {
 		return imagebuilder.Request{}, fmt.Errorf("source image %q must be a lowercase repository@sha256 digest reference", request.SourceImage)
 	}

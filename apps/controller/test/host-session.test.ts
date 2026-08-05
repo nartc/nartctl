@@ -1,6 +1,7 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
 import { Timestamp } from "@nartctl/domain";
+import { PROTOCOL_VERSION } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 
 import {
@@ -39,7 +40,7 @@ const stolenPeer = Schema.decodeUnknownSync(AuthenticatedTailnetPeer)({
 
 const hostHello = JSON.stringify({
 	_tag: "HostHello",
-	protocolVersion: 1,
+	protocolVersion: PROTOCOL_VERSION,
 	hostId: towerId,
 	tailscaleNodeId: towerNodeId,
 	bootId: "88888888-8888-4888-8888-888888888888",
@@ -107,7 +108,7 @@ layer(TestLayer)("Host session authentication", (it) => {
 			const error = yield* authenticateHostHello(
 				JSON.stringify({
 					_tag: "ControllerHello",
-					protocolVersion: 1,
+					protocolVersion: PROTOCOL_VERSION,
 					controllerNodeId: controller.stableNodeId,
 					incarnationId: controller.incarnationId,
 					agentVersion: controller.agentVersion,

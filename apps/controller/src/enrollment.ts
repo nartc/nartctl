@@ -118,6 +118,9 @@ export class HostEnrollmentStore extends Context.Service<
 		readonly get: (
 			hostId: typeof HostId.Type,
 		) => Effect.Effect<HostEnrollment, HostEnrollmentNotFound | HostEnrollmentStorageError>;
+		readonly getByName: (
+			name: typeof NonEmptyString.Type,
+		) => Effect.Effect<HostEnrollment, HostEnrollmentNameNotFound | HostEnrollmentStorageError>;
 		readonly cordon: (
 			hostId: typeof HostId.Type,
 			now: typeof Timestamp.Type,
@@ -256,6 +259,7 @@ export const HostEnrollmentStoreLive = Layer.effect(
 				return yield* findByHostId(input.hostId);
 			}),
 			get: findByHostId,
+			getByName: findByName,
 			cordon: (hostId, now) => updateState(hostId, "cordoned", now),
 			unenroll: Effect.fn("HostEnrollmentStore.unenroll")(function* (name, now) {
 				return yield* sql

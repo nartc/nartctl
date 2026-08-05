@@ -35,6 +35,45 @@ type Session struct {
 	ControllerHello protocol.ControllerHello
 }
 
+func (session *Session) ReadDesired(ctx context.Context) (protocol.DesiredState, error) {
+	messageType, encoded, err := session.connection.Read(ctx)
+	if err != nil {
+		return protocol.DesiredState{}, fmt.Errorf("read Controller desired state: %w", err)
+	}
+	if messageType != websocket.MessageText {
+		return protocol.DesiredState{}, errors.New("Controller desired state must use a text WebSocket message")
+	}
+	message, err := protocol.Decode(encoded)
+	if err != nil {
+		return protocol.DesiredState{}, fmt.Errorf("decode Controller desired state: %w", err)
+	}
+	desired, ok := message.(protocol.DesiredState)
+	if !ok {
+		return protocol.DesiredState{}, fmt.Errorf("expected DesiredState, received %T", message)
+	}
+	if desired.IncarnationID != session.ControllerHello.IncarnationID {
+		return protocol.DesiredState{}, errors.New("DesiredState incarnation does not match ControllerHello")
+	}
+	return desired, nil
+}
+
+func (session *Session) WriteObserved(ctx context.Context, observed protocol.ObservedSnapshot) error {
+	encoded, err := json.Marshal(observed)
+	if err != nil {
+		return fmt.Errorf("encode ObservedSnapshot: %w", err)
+	}
+	if len(encoded) > protocol.MaxEncodedMessageBytes {
+		return fmt.Errorf("ObservedSnapshot exceeds %d bytes", protocol.MaxEncodedMessageBytes)
+	}
+	if _, err := protocol.Decode(encoded); err != nil {
+		return fmt.Errorf("validate ObservedSnapshot: %w", err)
+	}
+	if err := session.connection.Write(ctx, websocket.MessageText, encoded); err != nil {
+		return fmt.Errorf("write ObservedSnapshot: %w", err)
+	}
+	return nil
+}
+
 func (client Client) Connect(ctx context.Context, hello protocol.HostHello) (*Session, error) {
 	if err := validateClient(client); err != nil {
 		return nil, err

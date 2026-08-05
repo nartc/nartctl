@@ -1,4 +1,9 @@
-import { EnrollHostRequest, UnenrollHostRequest } from "@nartctl/controller-client";
+import {
+	EnrollHostRequest,
+	StartBaseImageBuildRequest,
+	UnenrollHostRequest,
+} from "@nartctl/controller-client";
+import { BaseImageBuildId } from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class CliUsageError extends Schema.TaggedErrorClass<CliUsageError>()("CliUsageError", {
@@ -9,6 +14,9 @@ export const usage = [
 	"usage:",
 	"  nartctl host enroll --id <uuid> --name <name> --tailscale-node-id <stable-id> --platform <platform> [--controller <url>]",
 	"  nartctl host unenroll <host> [--controller <url>]",
+	"  nartctl environment register <file> [--controller <url>]",
+	"  nartctl image build --environment-revision-id <uuid> --host <name> --disk-gib <n> --vcpus <n> --memory-mib <n> [--controller <url>]",
+	"  nartctl image get <build-id> [--controller <url>]",
 ].join("\n");
 
 export type CliCommand =
@@ -21,6 +29,21 @@ export type CliCommand =
 			readonly _tag: "UnenrollHost";
 			readonly controllerUrl: URL;
 			readonly input: UnenrollHostRequest;
+	  }
+	| {
+			readonly _tag: "RegisterEnvironmentRevision";
+			readonly controllerUrl: URL;
+			readonly filePath: string;
+	  }
+	| {
+			readonly _tag: "StartBaseImageBuild";
+			readonly controllerUrl: URL;
+			readonly input: StartBaseImageBuildRequest;
+	  }
+	| {
+			readonly _tag: "GetBaseImageBuild";
+			readonly controllerUrl: URL;
+			readonly buildId: typeof BaseImageBuildId.Type;
 	  };
 
 const parseControllerUrl = (value: string | undefined) =>
@@ -91,10 +114,103 @@ const parseUnenrollArguments = Effect.fn("Cli.parseUnenrollArguments")(function*
 	return command;
 });
 
+const parseEnvironmentRegisterArguments = Effect.fn("Cli.parseEnvironmentRegisterArguments")(
+	function* (arguments_: ReadonlyArray<string>) {
+		const filePath = arguments_[2];
+		if (
+			filePath === undefined ||
+			filePath.startsWith("--") ||
+			(arguments_.length !== 3 && arguments_.length !== 5) ||
+			(arguments_.length === 5 && arguments_[3] !== "--controller")
+		) {
+			return yield* CliUsageError.make({ detail: usage });
+		}
+		const controllerUrl = yield* parseControllerUrl(arguments_[4]);
+		const command: CliCommand = {
+			_tag: "RegisterEnvironmentRevision",
+			controllerUrl,
+			filePath,
+		};
+		return command;
+	},
+);
+
+const parseBaseImageBuildArguments = Effect.fn("Cli.parseBaseImageBuildArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+) {
+	const values = new Map<string, string>();
+	for (let index = 2; index < arguments_.length; index += 2) {
+		const name = arguments_[index];
+		const value = arguments_[index + 1];
+		if (name === undefined || value === undefined || !name.startsWith("--")) {
+			return yield* CliUsageError.make({ detail: usage });
+		}
+		if (values.has(name)) {
+			return yield* CliUsageError.make({ detail: `duplicate option ${name}` });
+		}
+		values.set(name, value);
+	}
+	const allowed = new Set([
+		"--environment-revision-id",
+		"--host",
+		"--disk-gib",
+		"--vcpus",
+		"--memory-mib",
+		"--controller",
+	]);
+	for (const name of values.keys()) {
+		if (!allowed.has(name)) {
+			return yield* CliUsageError.make({ detail: `unknown option ${name}` });
+		}
+	}
+	const input = yield* Schema.decodeUnknownEffect(StartBaseImageBuildRequest)(
+		{
+			environmentRevisionId: values.get("--environment-revision-id"),
+			hostName: values.get("--host"),
+			diskGiB: Number(values.get("--disk-gib")),
+			vcpus: Number(values.get("--vcpus")),
+			memoryMiB: Number(values.get("--memory-mib")),
+		},
+		{ onExcessProperty: "error" },
+	).pipe(Effect.mapError((error) => CliUsageError.make({ detail: error.message })));
+	const controllerUrl = yield* parseControllerUrl(values.get("--controller"));
+	const command: CliCommand = { _tag: "StartBaseImageBuild", controllerUrl, input };
+	return command;
+});
+
+const parseBaseImageGetArguments = Effect.fn("Cli.parseBaseImageGetArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+) {
+	const rawBuildId = arguments_[2];
+	if (
+		rawBuildId === undefined ||
+		rawBuildId.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const buildId = yield* Schema.decodeUnknownEffect(BaseImageBuildId)(rawBuildId).pipe(
+		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
+	);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4]);
+	const command: CliCommand = { _tag: "GetBaseImageBuild", controllerUrl, buildId };
+	return command;
+});
+
 export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 	arguments_: ReadonlyArray<string>,
 ) {
 	if (arguments_[0] !== "host") {
+		if (arguments_[0] === "environment" && arguments_[1] === "register") {
+			return yield* parseEnvironmentRegisterArguments(arguments_);
+		}
+		if (arguments_[0] === "image" && arguments_[1] === "build") {
+			return yield* parseBaseImageBuildArguments(arguments_);
+		}
+		if (arguments_[0] === "image" && arguments_[1] === "get") {
+			return yield* parseBaseImageGetArguments(arguments_);
+		}
 		return yield* CliUsageError.make({ detail: usage });
 	}
 	if (arguments_[1] === "enroll") {

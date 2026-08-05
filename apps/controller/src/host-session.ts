@@ -1,13 +1,16 @@
-import { IncarnationId, NonEmptyString } from "@nartctl/domain";
+import { IncarnationId, NonEmptyString, Timestamp } from "@nartctl/domain";
 import {
 	ControllerHello,
+	DesiredState,
 	decodeProtocolMessage,
 	type HostHello,
+	type ObservedSnapshot,
 	PROTOCOL_VERSION,
 } from "@nartctl/protocol";
-import { Effect, Ref, Schema } from "effect";
+import { Clock, Effect, Option, Ref, Schema } from "effect";
 import type * as Socket from "effect/unstable/socket/Socket";
 
+import { BaseImageStore } from "./base-images.js";
 import { HostEnrollmentStore } from "./enrollment.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 
@@ -76,18 +79,67 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		remoteAddress: string,
 		controller: ControllerSessionIdentity,
 	) {
-		const authenticated = yield* Ref.make(false);
+		const authenticated = yield* Ref.make(Option.none<HostHello>());
 		const write = yield* socket.writer;
+		const images = yield* BaseImageStore;
+		const writeDesiredState = Effect.fn("Controller.writeDesiredState")(function* (
+			host: HostHello,
+		) {
+			const desired = yield* images.desiredForHost(host.hostId);
+			const message = DesiredState.make({
+				protocolVersion: PROTOCOL_VERSION,
+				incarnationId: controller.incarnationId,
+				revision: desired.revision,
+				acceptedWorkOrders: [],
+				sandboxes: [],
+				agentRunIds: [],
+				executionEpochs: [],
+				cancellations: [],
+				inputEnvelopeRefs: [],
+				baseImageBuilds: desired.builds,
+			});
+			yield* write(JSON.stringify(message));
+		});
 		yield* socket.runString((encoded) =>
 			Effect.gen(function* () {
-				if (yield* Ref.get(authenticated)) {
+				const current = yield* Ref.get(authenticated);
+				if (Option.isNone(current)) {
+					const session = yield* authenticateHostHello(
+						encoded,
+						remoteAddress,
+						controller,
+					);
+					yield* write(JSON.stringify(session.response));
+					yield* Ref.set(authenticated, Option.some(session.hello));
+					return yield* writeDesiredState(session.hello);
+				}
+				const message = yield* decodeProtocolMessage(encoded).pipe(
+					Effect.mapError((error) =>
+						HostSessionProtocolError.make({
+							detail: `decode Host session message: ${error.message}`,
+						}),
+					),
+				);
+				if (message._tag !== "ObservedSnapshot") {
 					return yield* HostSessionProtocolError.make({
-						detail: "Host session message handling is unavailable before full resync",
+						detail: `expected ObservedSnapshot, received ${message._tag}`,
 					});
 				}
-				const session = yield* authenticateHostHello(encoded, remoteAddress, controller);
-				yield* write(JSON.stringify(session.response));
-				yield* Ref.set(authenticated, true);
+				const snapshot: ObservedSnapshot = message;
+				if (
+					snapshot.hostId !== current.value.hostId ||
+					snapshot.bootId !== current.value.bootId
+				) {
+					return yield* HostSessionProtocolError.make({
+						detail: "ObservedSnapshot identity does not match authenticated HostHello",
+					});
+				}
+				const now = yield* Clock.currentTimeMillis;
+				const timestamp = yield* Schema.decodeUnknownEffect(Timestamp)(
+					new Date(now).toISOString(),
+				);
+				yield* images.observe(snapshot.hostId, snapshot.baseImages, timestamp);
+				yield* writeDesiredState(current.value);
 			}),
 		);
 	},
