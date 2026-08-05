@@ -20,6 +20,7 @@ const tag = "v1.2.3";
 const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const hostAssetName = `nartctl-host_${tag}_linux_amd64`;
 const guestAssetName = `nartctl-guest_${tag}_linux_amd64`;
+const hostConfigBytes = new TextEncoder().encode("schemaVersion: 1\nname: tower\n");
 
 const binary = (name: "nartctl-host" | "nartctl-guest") =>
 	new TextEncoder().encode(
@@ -173,7 +174,11 @@ if (command.startsWith("test -d ")) {
   if (fs.readdirSync(root).length !== 0) process.exit(1);
 } else if (command.startsWith("sudo -n ")) {
   const names = fs.readdirSync(root).sort();
-  if (JSON.stringify(names) !== JSON.stringify(["install-manifest.json", "${guestAssetName}", "${hostAssetName}"].sort())) process.exit(2);
+  if (JSON.stringify(names) !== JSON.stringify(["host.yaml", "install-manifest.json", "${guestAssetName}", "${hostAssetName}"].sort())) process.exit(2);
+  const config = fs.readFileSync(path.join(root, "host.yaml"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "install-manifest.json"), "utf8"));
+  const configDigest = "sha256:" + require("node:crypto").createHash("sha256").update(config).digest("hex");
+  if (manifest.schemaVersion !== 2 || manifest.config.fileName !== "host.yaml" || manifest.config.size !== config.length || manifest.config.digest !== configDigest) process.exit(4);
   process.stdout.write(process.env.NARTCTL_FIXTURE_RESPONSE);
 } else if (command.startsWith("rm -f -- ")) {
   for (const name of fs.readdirSync(root)) fs.rmSync(path.join(root, name));
@@ -205,10 +210,12 @@ describe("Host release installation over SSH", () => {
 					prefix: "nartctl-ssh-fixture-",
 				});
 				const remote = join(directory, "remote");
+				const hostConfigPath = join(directory, "host.yaml");
 				const log = join(directory, "commands.jsonl");
 				const sshPath = join(directory, "ssh");
 				const scpPath = join(directory, "scp");
 				yield* fs.makeDirectory(remote);
+				yield* fs.writeFile(hostConfigPath, hostConfigBytes);
 				yield* Effect.promise(() => writeFile(sshPath, sshScript));
 				yield* Effect.promise(() => writeFile(scpPath, scpScript));
 				yield* Effect.promise(() => chmod(sshPath, 0o700));
@@ -216,6 +223,7 @@ describe("Host release installation over SSH", () => {
 				const helperResponse = JSON.stringify({
 					schemaVersion: 1,
 					result: {
+						configDigest: digest(hostConfigBytes),
 						tag,
 						previousTag: "",
 						status: {
@@ -250,6 +258,7 @@ describe("Host release installation over SSH", () => {
 				const result = yield* installLinuxHostRelease(
 					{
 						host: "tower",
+						hostConfigPath,
 						protocolVersion: 1,
 						source: {
 							apiBaseUrl: fixture.baseUrl,
@@ -269,7 +278,7 @@ describe("Host release installation over SSH", () => {
 					.map((line) => JSON.parse(line) as { kind: string; githubToken?: string });
 				assert.deepEqual(
 					records.map((record) => record.kind),
-					["ssh", "scp", "scp", "scp", "ssh", "ssh"],
+					["ssh", "scp", "scp", "scp", "scp", "ssh", "ssh"],
 				);
 				assert.isTrue(records.every((record) => record.githubToken === undefined));
 				assert.deepEqual(yield* fs.readDirectory(remote), []);

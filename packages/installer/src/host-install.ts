@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Effect, FileSystem, Schema } from "effect";
 import { verifyBinaryMetadata } from "./binary-metadata.js";
 import { HostInstallError } from "./errors.js";
@@ -6,6 +8,8 @@ import { executeProcess, type ProcessExecutor } from "./process.js";
 
 const remoteStagingPath = "/var/tmp/nartctl-installer/incoming";
 const remoteHelperPath = "/usr/local/libexec/nartctl-install-host";
+const hostConfigFileName = "host.yaml";
+const maximumHostConfigBytes = 1024 * 1024;
 const hostNamePattern = /^[a-zA-Z0-9._-]+$/;
 
 const HostStatus = Schema.Struct({
@@ -26,6 +30,7 @@ const HostStatus = Schema.Struct({
 const RemoteInstallResponse = Schema.Struct({
 	schemaVersion: Schema.Literal(1),
 	result: Schema.Struct({
+		configDigest: Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/)),
 		tag: Schema.String,
 		previousTag: Schema.String,
 		status: HostStatus,
@@ -35,10 +40,58 @@ const RemoteInstallResponse = Schema.Struct({
 
 export interface LinuxHostInstallRequest {
 	readonly host: string;
+	readonly hostConfigPath: string;
 	readonly protocolVersion: number;
 	readonly source: GitHubReleaseSource;
 	readonly tag: string;
 }
+
+const prepareHostConfig = Effect.fn("Installer.prepareHostConfig")(function* (path: string) {
+	const fs = yield* FileSystem.FileSystem;
+	const info = yield* fs
+		.stat(path)
+		.pipe(
+			Effect.mapError((error) =>
+				HostInstallError.make({ detail: `Inspect Host configuration: ${String(error)}` }),
+			),
+		);
+	const size = Number(info.size);
+	if (info.type !== "File") {
+		return yield* HostInstallError.make({
+			detail: "Host configuration source is not a regular file",
+		});
+	}
+	if (!Number.isSafeInteger(size) || size <= 0 || size > maximumHostConfigBytes) {
+		return yield* HostInstallError.make({
+			detail: `Host configuration size ${size} is outside the allowed bound`,
+		});
+	}
+	if ((info.mode & 0o022) !== 0) {
+		return yield* HostInstallError.make({
+			detail: "Host configuration source is group- or world-writable",
+		});
+	}
+	const contents = yield* fs
+		.readFile(path)
+		.pipe(
+			Effect.mapError((error) =>
+				HostInstallError.make({ detail: `Read Host configuration: ${String(error)}` }),
+			),
+		);
+	if (contents.byteLength !== size) {
+		return yield* HostInstallError.make({
+			detail: "Host configuration changed while it was being staged",
+		});
+	}
+	const stagedPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-host-config-" });
+	yield* fs.writeFile(stagedPath, contents);
+	return {
+		digest: `sha256:${createHash("sha256").update(contents).digest("hex")}`,
+		fileName: hostConfigFileName,
+		path: stagedPath,
+		size,
+	};
+});
 
 const sshOptions = [
 	"-o",
@@ -83,6 +136,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 	}
 	return yield* Effect.scoped(
 		Effect.gen(function* () {
+			const hostConfig = yield* prepareHostConfig(request.hostConfigPath);
 			const hostAssetName = `nartctl-host_${request.tag}_linux_amd64`;
 			const guestAssetName = `nartctl-guest_${request.tag}_linux_amd64`;
 			const [hostAsset, guestAsset] = yield* Effect.all(
@@ -119,10 +173,15 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const fs = yield* FileSystem.FileSystem;
 			const manifestPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-install-" });
 			const manifest = {
-				schemaVersion: 1,
+				schemaVersion: 2,
 				tag: hostAsset.tag,
 				commit: hostAsset.commit,
 				protocolVersion: request.protocolVersion,
+				config: {
+					fileName: hostConfig.fileName,
+					size: hostConfig.size,
+					digest: hostConfig.digest,
+				},
 				host: {
 					fileName: hostAsset.assetName,
 					size: hostAsset.size,
@@ -138,6 +197,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const knownRemoteNames = [
 				hostAsset.assetName,
 				guestAsset.assetName,
+				hostConfig.fileName,
 				"install-manifest.json",
 			];
 			const cleanup = ssh(
@@ -172,6 +232,13 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 				yield* scp(
 					executor,
 					request.host,
+					"stage-host-config",
+					hostConfig.path,
+					hostConfig.fileName,
+				);
+				yield* scp(
+					executor,
+					request.host,
 					"stage-install-manifest",
 					manifestPath,
 					"install-manifest.json",
@@ -199,6 +266,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 				);
 				if (
 					response.result.tag !== request.tag ||
+					response.result.configDigest !== hostConfig.digest ||
 					response.result.status.build.version !== request.tag ||
 					response.result.status.build.commit !== hostAsset.commit ||
 					response.result.status.protocolVersion !== request.protocolVersion

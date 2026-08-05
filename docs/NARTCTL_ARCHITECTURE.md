@@ -797,13 +797,16 @@ successful CI push run. The owner-run M5 installer queries the exact release by
 tag, requires `immutable: true`, selects an exact asset name, requires its
 `sha256:` digest and expected size, downloads it over HTTPS, and verifies both
 before staging. It then installs M5 assets locally or copies the exact Host and
-Guest assets to m2/tower over SSH. Remote installation fsyncs and atomically
-renames the new binary, restarts the service, waits for a compatible handshake,
-and retains the previous binary for explicit rollback. Download, verification,
-copy, or handshake failure leaves the running installation untouched. There is
-no unattended “upgrade to latest” path in v1. A separate checksum manifest or
-custom provenance system is omitted; this personal installation trusts GitHub's
-HTTPS API, immutable-release flag, and asset digest.
+Guest assets plus the reviewed repository Host configuration to m2/tower over
+SSH. Remote installation verifies and fsyncs the candidate release and
+configuration, activates them as one bounded transaction, restarts the service,
+waits for a compatible handshake, and retains the previous binary and
+configuration for rollback. Download, verification, copy, configuration
+validation, restart, or handshake failure restores the prior running
+installation and configuration. There is no unattended “upgrade to latest”
+path in v1. A separate checksum manifest or custom provenance system is
+omitted; this personal installation trusts GitHub's HTTPS API,
+immutable-release flag, and asset digest.
 
 Public repository assets require no credential. If the repository is private,
 only the M5 installer receives a fine-grained GitHub credential with read-only

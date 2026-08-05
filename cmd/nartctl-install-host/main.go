@@ -20,8 +20,10 @@ const (
 	stagingPath   = "/var/tmp/nartctl-installer/incoming"
 	releasesPath  = "/opt/nartctl/releases"
 	currentPath   = "/opt/nartctl/current"
+	configPath    = "/etc/nartctl/host.yaml"
 	lockPath      = "/run/lock/nartctl-install-host.lock"
 	adminUser     = "nartctower"
+	serviceUser   = "nartctl"
 )
 
 func main() {
@@ -58,11 +60,20 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	configGID, err := accountGroupID(serviceUser)
+	if err != nil {
+		return err
+	}
 	result, err := (hostinstall.Installer{
 		Paths: hostinstall.Paths{
 			Staging:  stagingPath,
 			Releases: releasesPath,
 			Current:  currentPath,
+		},
+		Config: hostinstall.ConfigTarget{
+			Path:     configPath,
+			OwnerUID: 0,
+			OwnerGID: configGID,
 		},
 		Controller: controller,
 	}).Install(ctx)
@@ -104,6 +115,18 @@ func validateStagingOwnership() error {
 		return err
 	}
 	return validateOwnedDirectory(stagingPath, uint32(uid), uint32(gid), 0o700)
+}
+
+func accountGroupID(accountName string) (int, error) {
+	account, err := user.Lookup(accountName)
+	if err != nil {
+		return 0, fmt.Errorf("look up account %q: %w", accountName, err)
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 31)
+	if err != nil {
+		return 0, fmt.Errorf("parse account %q GID: %w", accountName, err)
+	}
+	return int(gid), nil
 }
 
 func validateOwnedDirectory(path string, uid, gid uint32, mode os.FileMode) error {

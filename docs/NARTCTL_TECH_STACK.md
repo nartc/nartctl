@@ -1065,7 +1065,8 @@ Root owns `/etc/nartctl` and grants the `nartctl` group read/traverse access;
 `RuntimeDirectory=nartctl`; setup does not maintain that volatile directory by
 hand. Root continues to own all installed executables and version-switch links.
 
-Host and Guest releases are installed as one atomic unit:
+Host and Guest releases and the reviewed Host configuration are activated as
+one bounded installation transaction:
 
 ```text
 /opt/nartctl/
@@ -1076,6 +1077,7 @@ Host and Guest releases are installed as one atomic unit:
   current -> releases/vX.Y.Z
   prerequisites/firecracker/...
 /usr/local/bin/nartctl-host -> /opt/nartctl/current/nartctl-host
+/etc/nartctl/host.yaml
 ```
 
 The stable diagnostic link is a one-time deliberate machine-setup path. Create
@@ -1089,10 +1091,14 @@ permission to rewrite `/usr/local/bin`.
 `/run/nartctl`, and the service listens on `/run/nartctl/host.sock`. After an
 atomic `current` switch and restart, the installer invokes `nartctl-host status
 --json`; the local socket must report the requested release and a compatible
-protocol before the install succeeds. A restart or handshake failure atomically
-restores `current`, restarts the prior service, and reports the attempted
-version. Retain the active release and the immediately preceding successful
-release; prune older application releases only after a successful handshake.
+protocol before the install succeeds. The helper validates the staged
+configuration with the Host's strict schema, installs it as
+`root:nartctl`/`0640`, and preserves the prior file until the handshake succeeds.
+A release switch, restart, or handshake failure restores both `current` and the
+prior configuration before restarting the prior service and reporting the
+attempted version. Retain the active release and the immediately preceding
+successful release; prune older application releases only after a successful
+handshake.
 
 Tower's owner-run installer stages one attempt at
 `/var/tmp/nartctl-installer/incoming`, owned by `nartctower:nartctower` with mode
@@ -1104,12 +1110,15 @@ only passwordless sudo rule is the literal command:
 nartctower ALL=(root) NOPASSWD: /usr/local/libexec/nartctl-install-host
 ```
 
-The helper rejects symlinks, extra entries, malformed manifests, wrong asset
-names/platform metadata, size or digest mismatches, and files above the release
-asset bound. It serializes through a fixed root-owned lock, writes only the
-approved `/opt/nartctl` release paths, controls only `nartctl-host.service`, and
-performs the compatible local status handshake. It accepts no caller-selected
-path, command, service name, or environment-based destination override.
+Manifest schema v2 contains exactly four staged regular files: Host, Guest,
+`host.yaml`, and `install-manifest.json`. The helper rejects symlinks, extra
+entries, malformed manifests, wrong fixed names/platform metadata, size or
+digest mismatches, invalid Host configuration, and files above their bounds. It
+serializes through a fixed root-owned lock, writes only the approved
+`/opt/nartctl` release paths and `/etc/nartctl/host.yaml`, controls only
+`nartctl-host.service`, and performs the compatible local status handshake. It
+accepts no caller-selected path, command, service name, or environment-based
+destination override.
 
 ## 10. Standard tasks
 
@@ -1229,11 +1238,14 @@ release channel, startup self-update, unverified `curl | sh`, parallel checksum
 manifest, or separate provenance-verification system.
 
 `install:host` runs only on M5. After verification it copies the exact Host and
-Guest assets to a bounded staging path on the named, manually configured Host
-through `scp`, then invokes the narrow remote installation step through `ssh`.
-The remote step fsyncs and atomically replaces the files, restarts the service,
-waits for a compatible handshake, and retains the prior binaries for rollback.
-Neither Host needs Node, GitHub CLI, a downloader, or a GitHub release token.
+Guest assets and the named Host's reviewed repository `host.yaml` to a bounded
+staging path on the manually configured Host through `scp`, then invokes the
+narrow remote installation step through `ssh`. The remote step verifies and
+fsyncs the files, validates the configuration, activates the candidate release
+and configuration, restarts the service, waits for a compatible handshake, and
+retains the prior release and configuration for rollback. The M5 side verifies
+the helper-reported configuration digest before reporting success. Neither Host
+needs Node, GitHub CLI, a downloader, or a GitHub release token.
 
 Public release downloads require no credential. If the repository is private,
 only the M5 installer receives a fine-grained token with read-only Contents

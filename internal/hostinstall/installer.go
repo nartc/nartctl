@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/release"
@@ -21,7 +22,8 @@ import (
 
 const (
 	ManifestFileName        = "install-manifest.json"
-	ManifestSchemaVersion   = 1
+	HostConfigFileName      = "host.yaml"
+	ManifestSchemaVersion   = 2
 	MaximumManifestBytes    = 64 * 1024
 	MaximumReleaseAssetSize = 512 * 1024 * 1024
 )
@@ -37,6 +39,7 @@ type Manifest struct {
 	Tag             string      `json:"tag"`
 	Commit          string      `json:"commit"`
 	ProtocolVersion int         `json:"protocolVersion"`
+	Config          StagedAsset `json:"config"`
 	Host            StagedAsset `json:"host"`
 	Guest           StagedAsset `json:"guest"`
 }
@@ -53,16 +56,29 @@ type Paths struct {
 	Current  string
 }
 
+type ConfigTarget struct {
+	Path     string
+	OwnerUID int
+	OwnerGID int
+}
+
 type Installer struct {
 	Paths      Paths
+	Config     ConfigTarget
 	Controller ServiceController
 }
 
 type Result struct {
-	Tag         string      `json:"tag"`
-	PreviousTag string      `json:"previousTag"`
-	Status      host.Status `json:"status"`
-	Warnings    []string    `json:"warnings"`
+	ConfigDigest string      `json:"configDigest"`
+	Tag          string      `json:"tag"`
+	PreviousTag  string      `json:"previousTag"`
+	Status       host.Status `json:"status"`
+	Warnings     []string    `json:"warnings"`
+}
+
+type configActivation struct {
+	backupPath  string
+	hadPrevious bool
 }
 
 func (installer Installer) Install(ctx context.Context) (Result, error) {
@@ -148,12 +164,31 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
 	}
+	stagedConfigPath, err := installer.stageConfiguration(stagingRoot, manifest.Config)
+	if err != nil {
+		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
+	}
+	defer func() {
+		_ = os.Remove(stagedConfigPath)
+	}()
+	configChange, err := installer.activateConfiguration(stagedConfigPath)
+	if err != nil {
+		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
+	}
 	if err := switchCurrent(installer.Paths.Current, filepath.Join("releases", manifest.Tag)); err != nil {
+		releaseErr := restoreCurrent(installer.Paths.Current, previousTarget, hadPrevious)
+		configErr := installer.rollbackConfiguration(configChange)
+		if releaseErr != nil || configErr != nil {
+			return Result{}, errors.Join(
+				fmt.Errorf("activate application release %s: %w", manifest.Tag, err),
+				fmt.Errorf("rollback application release %s: %w", manifest.Tag, errors.Join(releaseErr, configErr)),
+			)
+		}
 		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
 	}
 	status, activationErr := installer.activate(ctx, manifest)
 	if activationErr != nil {
-		rollbackErr := installer.rollback(ctx, previousTarget, hadPrevious, targetDirectory)
+		rollbackErr := installer.rollback(ctx, previousTarget, hadPrevious, targetDirectory, configChange)
 		if rollbackErr != nil {
 			return Result{}, errors.Join(
 				fmt.Errorf("activate application release %s: %w", manifest.Tag, activationErr),
@@ -164,10 +199,14 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 	}
 
 	result := Result{
-		Tag:         manifest.Tag,
-		PreviousTag: previousTag,
-		Status:      status,
-		Warnings:    []string{},
+		ConfigDigest: manifest.Config.Digest,
+		Tag:          manifest.Tag,
+		PreviousTag:  previousTag,
+		Status:       status,
+		Warnings:     []string{},
+	}
+	if err := installer.commitConfiguration(configChange); err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("remove previous Host configuration backup: %v", err))
 	}
 	if err := pruneReleases(installer.Paths.Releases, manifest.Tag, previousTag); err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("prune old releases: %v", err))
@@ -186,6 +225,7 @@ func (installer Installer) validate() error {
 		"staging":  installer.Paths.Staging,
 		"releases": installer.Paths.Releases,
 		"current":  installer.Paths.Current,
+		"config":   installer.Config.Path,
 	} {
 		if !filepath.IsAbs(path) {
 			return fmt.Errorf("%s path must be absolute", name)
@@ -193,6 +233,9 @@ func (installer Installer) validate() error {
 	}
 	if filepath.Dir(installer.Paths.Current) != filepath.Dir(installer.Paths.Releases) {
 		return errors.New("current and releases paths must share the application root")
+	}
+	if installer.Config.OwnerUID < 0 || installer.Config.OwnerGID < 0 {
+		return errors.New("Host configuration ownership is invalid")
 	}
 	return nil
 }
@@ -240,6 +283,9 @@ func validateManifest(manifest Manifest) error {
 	}
 	expectedHost := fmt.Sprintf("nartctl-host_%s_linux_amd64", manifest.Tag)
 	expectedGuest := fmt.Sprintf("nartctl-guest_%s_linux_amd64", manifest.Tag)
+	if manifest.Config.FileName != HostConfigFileName {
+		return fmt.Errorf("unexpected Host configuration name %q", manifest.Config.FileName)
+	}
 	if manifest.Host.FileName != expectedHost {
 		return fmt.Errorf("unexpected Host asset name %q", manifest.Host.FileName)
 	}
@@ -252,11 +298,18 @@ func validateManifest(manifest Manifest) error {
 	if err := validateAsset(manifest.Guest); err != nil {
 		return fmt.Errorf("invalid Guest asset: %w", err)
 	}
+	if err := validateStagedFile(manifest.Config, host.MaxConfigBytes); err != nil {
+		return fmt.Errorf("invalid Host configuration: %w", err)
+	}
 	return nil
 }
 
 func validateAsset(asset StagedAsset) error {
-	if asset.Size <= 0 || asset.Size > MaximumReleaseAssetSize {
+	return validateStagedFile(asset, MaximumReleaseAssetSize)
+}
+
+func validateStagedFile(asset StagedAsset, maximumSize int64) error {
+	if asset.Size <= 0 || asset.Size > maximumSize {
 		return fmt.Errorf("size %d is outside the release asset bound", asset.Size)
 	}
 	if len(asset.Digest) != len("sha256:")+sha256.Size*2 || !strings.HasPrefix(asset.Digest, "sha256:") {
@@ -274,9 +327,10 @@ func validateStagingEntries(root *os.Root, manifest Manifest) error {
 		return fmt.Errorf("list fixed installer staging directory: %w", err)
 	}
 	want := map[string]bool{
-		ManifestFileName:        true,
-		manifest.Host.FileName:  true,
-		manifest.Guest.FileName: true,
+		ManifestFileName:         true,
+		manifest.Config.FileName: true,
+		manifest.Host.FileName:   true,
+		manifest.Guest.FileName:  true,
 	}
 	if len(entries) != len(want) {
 		return fmt.Errorf("installer staging contains %d entries, expected %d", len(entries), len(want))
@@ -321,49 +375,16 @@ func openRegularStagedFile(root *os.Root, name string) (*os.File, error) {
 }
 
 func copyAndVerifyAsset(root *os.Root, asset StagedAsset, destinationDirectory, destinationName string, expected release.BinaryMetadata) error {
-	source, err := openRegularStagedFile(root, asset.FileName)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	info, err := source.Stat()
-	if err != nil {
-		return fmt.Errorf("stat staged asset %q: %w", asset.FileName, err)
-	}
-	if info.Size() != asset.Size {
-		return fmt.Errorf("staged asset %q size mismatch: expected %d, received %d", asset.FileName, asset.Size, info.Size())
-	}
 	destinationPath := filepath.Join(destinationDirectory, destinationName)
-	destination, err := os.OpenFile(destinationPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o555)
-	if err != nil {
-		return fmt.Errorf("create unpublished %s: %w", destinationName, err)
-	}
-	hash := sha256.New()
-	count, copyErr := io.Copy(io.MultiWriter(destination, hash), io.LimitReader(source, asset.Size+1))
-	syncErr := destination.Sync()
-	closeErr := destination.Close()
-	if copyErr != nil {
-		return fmt.Errorf("copy staged asset %q: %w", asset.FileName, copyErr)
-	}
-	if syncErr != nil {
-		return fmt.Errorf("sync unpublished %s: %w", destinationName, syncErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close unpublished %s: %w", destinationName, closeErr)
-	}
-	if count != asset.Size {
-		return fmt.Errorf("staged asset %q changed size while copying: expected %d, received %d", asset.FileName, asset.Size, count)
-	}
-	actualDigest := "sha256:" + hex.EncodeToString(hash.Sum(nil))
-	if actualDigest != asset.Digest {
-		return fmt.Errorf("staged asset %q digest mismatch: expected %s, received %s", asset.FileName, asset.Digest, actualDigest)
+	if err := copyAndVerifyStagedFile(root, asset, destinationPath, 0o555); err != nil {
+		return err
 	}
 	installed, err := os.Open(destinationPath)
 	if err != nil {
 		return fmt.Errorf("open unpublished %s metadata: %w", destinationName, err)
 	}
 	metadata, metadataErr := release.ReadBinaryMetadata(installed)
-	closeErr = installed.Close()
+	closeErr := installed.Close()
 	if metadataErr != nil {
 		return fmt.Errorf("verify unpublished %s metadata: %w", destinationName, metadataErr)
 	}
@@ -374,6 +395,182 @@ func copyAndVerifyAsset(root *os.Root, asset StagedAsset, destinationDirectory, 
 		return fmt.Errorf("unpublished %s metadata mismatch: expected %+v, received %+v", destinationName, expected, metadata)
 	}
 	return nil
+}
+
+func copyAndVerifyStagedFile(root *os.Root, staged StagedAsset, destinationPath string, mode fs.FileMode) error {
+	source, err := openRegularStagedFile(root, staged.FileName)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	info, err := source.Stat()
+	if err != nil {
+		return fmt.Errorf("stat staged file %q: %w", staged.FileName, err)
+	}
+	if info.Size() != staged.Size {
+		return fmt.Errorf("staged file %q size mismatch: expected %d, received %d", staged.FileName, staged.Size, info.Size())
+	}
+	destination, err := os.OpenFile(destinationPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("create staged destination for %q: %w", staged.FileName, err)
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			_ = os.Remove(destinationPath)
+		}
+	}()
+	hash := sha256.New()
+	count, copyErr := io.Copy(io.MultiWriter(destination, hash), io.LimitReader(source, staged.Size+1))
+	syncErr := destination.Sync()
+	closeErr := destination.Close()
+	if copyErr != nil {
+		return fmt.Errorf("copy staged file %q: %w", staged.FileName, copyErr)
+	}
+	if syncErr != nil {
+		return fmt.Errorf("sync staged destination for %q: %w", staged.FileName, syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close staged destination for %q: %w", staged.FileName, closeErr)
+	}
+	if count != staged.Size {
+		return fmt.Errorf("staged file %q changed size while copying: expected %d, received %d", staged.FileName, staged.Size, count)
+	}
+	actualDigest := "sha256:" + hex.EncodeToString(hash.Sum(nil))
+	if actualDigest != staged.Digest {
+		return fmt.Errorf("staged file %q digest mismatch: expected %s, received %s", staged.FileName, staged.Digest, actualDigest)
+	}
+	completed = true
+	return nil
+}
+
+func (installer Installer) stageConfiguration(root *os.Root, staged StagedAsset) (string, error) {
+	parent := filepath.Dir(installer.Config.Path)
+	parentInfo, err := os.Lstat(parent)
+	if err != nil {
+		return "", fmt.Errorf("inspect Host configuration directory: %w", err)
+	}
+	if !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("Host configuration directory is not a real directory")
+	}
+	if parentInfo.Mode().Perm() != 0o750 {
+		return "", fmt.Errorf("Host configuration directory mode is %04o, expected 0750", parentInfo.Mode().Perm())
+	}
+	parentStat, ok := parentInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", errors.New("Host configuration directory ownership is unavailable")
+	}
+	if int(parentStat.Uid) != installer.Config.OwnerUID || int(parentStat.Gid) != installer.Config.OwnerGID {
+		return "", fmt.Errorf(
+			"Host configuration directory owner is %d:%d, expected %d:%d",
+			parentStat.Uid,
+			parentStat.Gid,
+			installer.Config.OwnerUID,
+			installer.Config.OwnerGID,
+		)
+	}
+	stagedPath := fmt.Sprintf("%s.installing-%d", installer.Config.Path, os.Getpid())
+	if err := copyAndVerifyStagedFile(root, staged, stagedPath, 0o600); err != nil {
+		return "", err
+	}
+	removeOnError := true
+	defer func() {
+		if removeOnError {
+			_ = os.Remove(stagedPath)
+		}
+	}()
+	if err := os.Chown(stagedPath, installer.Config.OwnerUID, installer.Config.OwnerGID); err != nil {
+		return "", fmt.Errorf("set staged Host configuration ownership: %w", err)
+	}
+	if err := os.Chmod(stagedPath, 0o640); err != nil {
+		return "", fmt.Errorf("set staged Host configuration mode: %w", err)
+	}
+	if _, err := host.LoadConfig(stagedPath); err != nil {
+		return "", fmt.Errorf("validate staged Host configuration: %w", err)
+	}
+	if err := syncDirectory(parent); err != nil {
+		return "", err
+	}
+	removeOnError = false
+	return stagedPath, nil
+}
+
+func (installer Installer) activateConfiguration(stagedPath string) (configActivation, error) {
+	change := configActivation{backupPath: installer.Config.Path + ".nartctl-rollback"}
+	if _, err := os.Lstat(change.backupPath); err == nil {
+		return configActivation{}, errors.New("previous Host configuration rollback file still exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return configActivation{}, fmt.Errorf("inspect Host configuration rollback file: %w", err)
+	}
+	if info, err := os.Lstat(installer.Config.Path); err == nil {
+		if err := installer.validateInstalledConfiguration(info); err != nil {
+			return configActivation{}, err
+		}
+		if err := os.Link(installer.Config.Path, change.backupPath); err != nil {
+			return configActivation{}, fmt.Errorf("preserve previous Host configuration: %w", err)
+		}
+		change.hadPrevious = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return configActivation{}, fmt.Errorf("inspect installed Host configuration: %w", err)
+	}
+	if err := os.Rename(stagedPath, installer.Config.Path); err != nil {
+		var cleanupErr error
+		if change.hadPrevious {
+			cleanupErr = os.Remove(change.backupPath)
+		}
+		return configActivation{}, errors.Join(
+			fmt.Errorf("activate Host configuration: %w", err),
+			cleanupErr,
+		)
+	}
+	if err := syncDirectory(filepath.Dir(installer.Config.Path)); err != nil {
+		return configActivation{}, errors.Join(err, installer.rollbackConfiguration(change))
+	}
+	return change, nil
+}
+
+func (installer Installer) validateInstalledConfiguration(info fs.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return errors.New("installed Host configuration is not a regular file")
+	}
+	if info.Mode().Perm() != 0o640 {
+		return fmt.Errorf("installed Host configuration mode is %04o, expected 0640", info.Mode().Perm())
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("installed Host configuration ownership is unavailable")
+	}
+	if int(stat.Uid) != installer.Config.OwnerUID || int(stat.Gid) != installer.Config.OwnerGID {
+		return fmt.Errorf(
+			"installed Host configuration owner is %d:%d, expected %d:%d",
+			stat.Uid,
+			stat.Gid,
+			installer.Config.OwnerUID,
+			installer.Config.OwnerGID,
+		)
+	}
+	return nil
+}
+
+func (installer Installer) rollbackConfiguration(change configActivation) error {
+	if change.hadPrevious {
+		if err := os.Rename(change.backupPath, installer.Config.Path); err != nil {
+			return fmt.Errorf("restore previous Host configuration: %w", err)
+		}
+	} else if err := os.Remove(installer.Config.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove failed Host configuration: %w", err)
+	}
+	return syncDirectory(filepath.Dir(installer.Config.Path))
+}
+
+func (installer Installer) commitConfiguration(change configActivation) error {
+	if !change.hadPrevious {
+		return nil
+	}
+	if err := os.Remove(change.backupPath); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(installer.Config.Path))
 }
 
 func writeInstalledManifest(directory string, manifest Manifest) error {
@@ -452,33 +649,36 @@ func (installer Installer) activate(ctx context.Context, manifest Manifest) (hos
 	return status, nil
 }
 
-func (installer Installer) rollback(ctx context.Context, previousTarget string, hadPrevious bool, targetDirectory string) error {
-	var rollbackErr error
+func (installer Installer) rollback(ctx context.Context, previousTarget string, hadPrevious bool, targetDirectory string, configChange configActivation) error {
+	releaseErr := restoreCurrent(installer.Paths.Current, previousTarget, hadPrevious)
+	configErr := installer.rollbackConfiguration(configChange)
+	if releaseErr != nil || configErr != nil {
+		return errors.Join(releaseErr, configErr)
+	}
 	if hadPrevious {
-		if err := switchCurrent(installer.Paths.Current, previousTarget); err != nil {
+		if err := installer.Controller.Restart(ctx); err != nil {
 			return err
 		}
-		if err := installer.Controller.Restart(ctx); err != nil {
-			rollbackErr = err
-		} else if _, err := installer.Controller.Status(ctx); err != nil {
-			rollbackErr = err
+		if _, err := installer.Controller.Status(ctx); err != nil {
+			return err
 		}
-	} else {
-		if err := os.Remove(installer.Paths.Current); err != nil && !errors.Is(err, os.ErrNotExist) {
-			rollbackErr = err
-		} else if err := syncDirectory(filepath.Dir(installer.Paths.Current)); err != nil {
-			rollbackErr = err
-		} else if err := installer.Controller.Stop(ctx); err != nil {
-			rollbackErr = err
-		}
-	}
-	if rollbackErr != nil {
-		return rollbackErr
+	} else if err := installer.Controller.Stop(ctx); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(targetDirectory); err != nil {
 		return fmt.Errorf("remove failed application release: %w", err)
 	}
 	return syncDirectory(installer.Paths.Releases)
+}
+
+func restoreCurrent(currentPath, previousTarget string, hadPrevious bool) error {
+	if hadPrevious {
+		return switchCurrent(currentPath, previousTarget)
+	}
+	if err := os.Remove(currentPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDirectory(filepath.Dir(currentPath))
 }
 
 func (installer Installer) removeUnactivatedRelease(targetDirectory string, activationErr error) error {
@@ -529,7 +729,7 @@ func pruneReleases(releasesPath, activeTag, previousTag string) error {
 }
 
 func clearStaging(root *os.Root, manifest Manifest) error {
-	for _, name := range []string{manifest.Host.FileName, manifest.Guest.FileName, ManifestFileName} {
+	for _, name := range []string{manifest.Host.FileName, manifest.Guest.FileName, manifest.Config.FileName, ManifestFileName} {
 		if err := root.Remove(name); err != nil {
 			return err
 		}

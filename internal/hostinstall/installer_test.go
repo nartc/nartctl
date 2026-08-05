@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nartc/nartctl/internal/host"
@@ -19,6 +20,45 @@ const (
 	testTag     = "v1.2.3"
 	testCommit  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	previousTag = "v1.2.2"
+	testConfig  = `schemaVersion: 1
+name: tower
+runner: firecracker
+platform: linux-amd64-firecracker-v1
+identity:
+  hostId: bcb79378-96ae-4ad0-a7b7-2801e234b6c4
+  tailscaleNodeId: ntj8rNnjLK11CNTRL
+controller:
+  sessionUrl: ws://m5.tail51915a.ts.net:7443/v1/host-session
+  tailscaleNodeId: nibEFqbuvF11CNTRL
+capacity:
+  maxVMs: 3
+  maxImageBuilders: 1
+  maxAllocatedVCPUs: 6
+  maxAllocatedMemoryMiB: 10240
+  maxAllocatedDiskGiB: 128
+  maxPerVMVCPUs: 4
+  maxPerVMMemoryMiB: 8192
+  maxPerVMDiskGiB: 64
+  defaultVCPUs: 2
+  defaultMemoryMiB: 3072
+  defaultDiskGiB: 32
+storage:
+  dataDir: /var/lib/nartctl
+  lowFreeBytes: 42949672960
+  criticalFreeBytes: 21474836480
+firecracker:
+  binaryPath: /usr/local/bin/firecracker
+  jailerPath: /usr/local/bin/jailer
+  kvmPath: /dev/kvm
+  expectedVersion: 1.15.1
+onePassword:
+  enabled: true
+gitSsh:
+  mode: agent
+  agentSocket: /home/nartctower/.1password/agent.sock
+  publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
+  displayName: tower-github
+`
 )
 
 type fakeController struct {
@@ -56,12 +96,15 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 
 	fixture := makeInstallFixture(t)
 	controller := &fakeController{statuses: []fakeStatus{{status: expectedStatus(testTag, testCommit)}}}
-	result, err := (Installer{Paths: fixture.paths, Controller: controller}).Install(context.Background())
+	result, err := fixture.installer(controller).Install(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Tag != testTag || result.PreviousTag != "" || result.Status.Build.Version != testTag {
 		t.Fatalf("unexpected install result: %+v", result)
+	}
+	if result.ConfigDigest != fixture.manifest.Config.Digest {
+		t.Fatalf("unexpected installed configuration digest %q", result.ConfigDigest)
 	}
 	encodedResult, err := json.Marshal(result)
 	if err != nil {
@@ -96,6 +139,10 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("staging was not cleared: %+v", entries)
 	}
+	assertConfigurationContents(t, fixture.config.Path, testConfig)
+	if _, err := os.Lstat(fixture.config.Path + ".nartctl-rollback"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("configuration rollback file remains: %v", err)
+	}
 }
 
 func TestInstallerRestoresPreviousReleaseAfterHandshakeFailure(t *testing.T) {
@@ -109,11 +156,15 @@ func TestInstallerRestoresPreviousReleaseAfterHandshakeFailure(t *testing.T) {
 	if err := os.Symlink(filepath.Join("releases", previousTag), fixture.paths.Current); err != nil {
 		t.Fatal(err)
 	}
+	const previousConfig = "schemaVersion: 1\nname: previous-release\n"
+	if err := os.WriteFile(fixture.config.Path, []byte(previousConfig), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	controller := &fakeController{statuses: []fakeStatus{
 		{status: expectedStatus("v9.9.9", testCommit)},
 		{status: expectedStatus(previousTag, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")},
 	}}
-	if _, err := (Installer{Paths: fixture.paths, Controller: controller}).Install(context.Background()); err == nil {
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
 		t.Fatal("incompatible handshake was accepted")
 	}
 	if controller.restarts != 2 || controller.stops != 0 {
@@ -129,6 +180,26 @@ func TestInstallerRestoresPreviousReleaseAfterHandshakeFailure(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !os.IsNotExist(err) {
 		t.Fatalf("failed release remains after rollback: %v", err)
 	}
+	assertConfigurationContents(t, fixture.config.Path, previousConfig)
+	if _, err := os.Lstat(fixture.config.Path + ".nartctl-rollback"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("configuration rollback file remains: %v", err)
+	}
+}
+
+func TestInstallerRemovesFirstConfigurationAfterHandshakeFailure(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	controller := &fakeController{statuses: []fakeStatus{{status: expectedStatus("v9.9.9", testCommit)}}}
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
+		t.Fatal("incompatible handshake was accepted")
+	}
+	if controller.restarts != 1 || controller.stops != 1 {
+		t.Fatalf("unexpected rollback service operations: restarts=%d stops=%d", controller.restarts, controller.stops)
+	}
+	if _, err := os.Lstat(fixture.config.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed first configuration remains: %v", err)
+	}
 }
 
 func TestInstallerRejectsExtraStagingEntryBeforePublishing(t *testing.T) {
@@ -139,7 +210,7 @@ func TestInstallerRejectsExtraStagingEntryBeforePublishing(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := &fakeController{}
-	if _, err := (Installer{Paths: fixture.paths, Controller: controller}).Install(context.Background()); err == nil {
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
 		t.Fatal("extra staging entry was accepted")
 	}
 	if controller.restarts != 0 || controller.stops != 0 {
@@ -150,8 +221,95 @@ func TestInstallerRejectsExtraStagingEntryBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestInstallerRejectsLegacyManifestBeforePublishing(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	fixture.manifest.SchemaVersion = 1
+	writeManifest(t, fixture.paths.Staging, fixture.manifest)
+	controller := &fakeController{}
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
+		t.Fatal("legacy install manifest was accepted")
+	}
+	if controller.restarts != 0 || controller.stops != 0 {
+		t.Fatal("service changed after legacy manifest rejection")
+	}
+	if _, err := os.Lstat(fixture.config.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("configuration was installed from a legacy manifest: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release was published from a legacy manifest: %v", err)
+	}
+}
+
+func TestInstallerRejectsInvalidConfigurationBeforeSwitchingRelease(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	invalid := []byte("schemaVersion: 1\nunknown: true\n")
+	if err := os.WriteFile(filepath.Join(fixture.paths.Staging, HostConfigFileName), invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.manifest.Config = stagedAsset(HostConfigFileName, invalid)
+	writeManifest(t, fixture.paths.Staging, fixture.manifest)
+	controller := &fakeController{}
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
+		t.Fatal("invalid Host configuration was accepted")
+	}
+	if controller.restarts != 0 || controller.stops != 0 {
+		t.Fatal("service changed after configuration rejection")
+	}
+	if _, err := os.Lstat(fixture.config.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid configuration was installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release remains after configuration rejection: %v", err)
+	}
+}
+
+func TestInstallerRejectsConfigurationDigestMismatchWithoutLeavingTemporaryFile(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	fixture.manifest.Config.Digest = "sha256:" + strings.Repeat("0", 64)
+	writeManifest(t, fixture.paths.Staging, fixture.manifest)
+	controller := &fakeController{}
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
+		t.Fatal("Host configuration digest mismatch was accepted")
+	}
+	if controller.restarts != 0 || controller.stops != 0 {
+		t.Fatal("service changed after configuration digest rejection")
+	}
+	matches, err := filepath.Glob(fixture.config.Path + ".installing-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("temporary Host configuration remains: %v", matches)
+	}
+}
+
+func TestInstallerRejectsInsecureExistingConfigurationBeforeActivation(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	if err := os.WriteFile(fixture.config.Path, []byte("previous"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controller := &fakeController{}
+	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
+		t.Fatal("insecure existing Host configuration was accepted")
+	}
+	if controller.restarts != 0 || controller.stops != 0 {
+		t.Fatal("service changed after existing configuration rejection")
+	}
+	assertConfigurationContentsWithMode(t, fixture.config.Path, "previous", 0o644)
+}
+
 type installFixture struct {
-	paths Paths
+	paths    Paths
+	config   ConfigTarget
+	manifest Manifest
 }
 
 func makeInstallFixture(t *testing.T) installFixture {
@@ -165,14 +323,46 @@ func makeInstallFixture(t *testing.T) installFixture {
 	guestName := "nartctl-guest_" + testTag + "_linux_amd64"
 	hostAsset := writeBinary(t, staging, hostName, "nartctl-host")
 	guestAsset := writeBinary(t, staging, guestName, "nartctl-guest")
+	configContents := []byte(testConfig)
+	if err := os.WriteFile(filepath.Join(staging, HostConfigFileName), configContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	manifest := Manifest{
 		SchemaVersion:   ManifestSchemaVersion,
 		Tag:             testTag,
 		Commit:          testCommit,
 		ProtocolVersion: 1,
+		Config:          stagedAsset(HostConfigFileName, configContents),
 		Host:            hostAsset,
 		Guest:           guestAsset,
 	}
+	writeManifest(t, staging, manifest)
+	applicationRoot := filepath.Join(root, "opt", "nartctl")
+	configDirectory := filepath.Join(root, "etc", "nartctl")
+	if err := os.MkdirAll(configDirectory, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return installFixture{
+		paths: Paths{
+			Staging:  staging,
+			Releases: filepath.Join(applicationRoot, "releases"),
+			Current:  filepath.Join(applicationRoot, "current"),
+		},
+		config: ConfigTarget{
+			Path:     filepath.Join(configDirectory, HostConfigFileName),
+			OwnerUID: os.Getuid(),
+			OwnerGID: os.Getgid(),
+		},
+		manifest: manifest,
+	}
+}
+
+func (fixture installFixture) installer(controller ServiceController) Installer {
+	return Installer{Paths: fixture.paths, Config: fixture.config, Controller: controller}
+}
+
+func writeManifest(t *testing.T, staging string, manifest Manifest) {
+	t.Helper()
 	body, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -180,12 +370,38 @@ func makeInstallFixture(t *testing.T) installFixture {
 	if err := os.WriteFile(filepath.Join(staging, ManifestFileName), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	applicationRoot := filepath.Join(root, "opt", "nartctl")
-	return installFixture{paths: Paths{
-		Staging:  staging,
-		Releases: filepath.Join(applicationRoot, "releases"),
-		Current:  filepath.Join(applicationRoot, "current"),
-	}}
+}
+
+func stagedAsset(fileName string, contents []byte) StagedAsset {
+	hash := sha256.Sum256(contents)
+	return StagedAsset{
+		FileName: fileName,
+		Size:     int64(len(contents)),
+		Digest:   "sha256:" + hex.EncodeToString(hash[:]),
+	}
+}
+
+func assertConfigurationContents(t *testing.T, path, expected string) {
+	t.Helper()
+	assertConfigurationContentsWithMode(t, path, expected, 0o640)
+}
+
+func assertConfigurationContentsWithMode(t *testing.T, path, expected string, expectedMode os.FileMode) {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != expected {
+		t.Fatalf("unexpected Host configuration:\n%s", contents)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != expectedMode {
+		t.Fatalf("unexpected Host configuration mode %04o", info.Mode().Perm())
+	}
 }
 
 func writeBinary(t *testing.T, directory, fileName, name string) StagedAsset {
@@ -207,12 +423,7 @@ func writeBinary(t *testing.T, directory, fileName, name string) StagedAsset {
 	if err := os.WriteFile(filepath.Join(directory, fileName), contents, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256(contents)
-	return StagedAsset{
-		FileName: fileName,
-		Size:     int64(len(contents)),
-		Digest:   "sha256:" + hex.EncodeToString(hash[:]),
-	}
+	return stagedAsset(fileName, contents)
 }
 
 func expectedStatus(tag, commit string) host.Status {

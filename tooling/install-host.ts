@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { fileURLToPath } from "node:url";
+
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -20,6 +22,7 @@ const main = Effect.fn("Installer.main")(function* () {
 	const token = process.env.NARTCTL_GITHUB_TOKEN;
 	const result = yield* installLinuxHostRelease({
 		host,
+		hostConfigPath: fileURLToPath(new URL("../deploy/hosts/tower/host.yaml", import.meta.url)),
 		protocolVersion: 1,
 		source: {
 			apiBaseUrl: new URL("https://api.github.com/"),

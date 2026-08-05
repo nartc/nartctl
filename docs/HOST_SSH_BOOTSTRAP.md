@@ -651,9 +651,10 @@ The approved noninteractive installation boundary uses the fixed staging path
 `0700`. The root-owned executable `/usr/local/libexec/nartctl-install-host`
 accepts no arguments and is the only command granted to `nartctower` through a
 passwordless rule in `/etc/sudoers.d/nartctl-installer`. The helper validates
-the fixed staging contents, writes only the approved application release paths,
-controls only `nartctl-host.service`, performs the local handshake and rollback,
-and accepts no caller-selected command, path, service, or environment override.
+the fixed staging contents, writes only the approved application release and
+Host configuration paths, controls only `nartctl-host.service`, performs the
+local handshake and rollback, and accepts no caller-selected command, path,
+service, or environment override.
 
 Tower's bootstrap installation completed with these exact files:
 
@@ -677,6 +678,18 @@ missing `install-manifest.json` error. An unrelated `sudo -n /usr/bin/true`
 still failed with `a password is required`. Both commands exited `1` for these
 different expected reasons, proving that the `NOPASSWD` grant is limited to the
 fixed helper rather than the administrator account generally.
+
+The initial helper used install-manifest schema v1 and staged only the Host and
+Guest binaries. Before any release that requires a changed Host configuration,
+upgrade the fixed helper to the schema-v2 build whose SHA-256 is
+`6e864df2e6519ded99d4dd1c4957216c7a36f59171897a6c8c51341d5ed26ac6`.
+Schema v2 stages the reviewed `deploy/hosts/tower/host.yaml` with the two release
+binaries, verifies all three digests and the strict configuration schema, and
+activates the release and `/etc/nartctl/host.yaml` in one rollback-capable
+transaction. A failed switch, restart, or compatible-version handshake restores
+both the prior `current` link and prior configuration before restarting the old
+service. Do not install a schema-v2 release/configuration pair through the old
+schema-v1 helper.
 
 ### First production Host release
 
