@@ -73,6 +73,11 @@ must be embedded in the published binaries and image-builders. `release:verify`
 then validates the seven release-only asset names, controller archive, binary
 trailers, Docker archive identity, and closed builder labels.
 
+Each native Linux job creates a named, isolated `docker-container` Buildx
+builder, and the build script verifies that driver before requesting its
+Docker-format tarball. The default `docker` driver is rejected because it does
+not support the tarball output consumed by the verified Host installer.
+
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.
 

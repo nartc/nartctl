@@ -39,6 +39,32 @@ const arch = process.argv[2];
 if (arch !== "amd64" && arch !== "arm64") {
 	throw new Error("Image-builder architecture must be exactly amd64 or arm64");
 }
+const buildxBuilder = process.env.NARTCTL_BUILDX_BUILDER;
+if (buildxBuilder !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(buildxBuilder)) {
+	throw new Error("NARTCTL_BUILDX_BUILDER must be a bounded Docker builder name");
+}
+const builderDriverResult = spawnSync(
+	"docker",
+	[
+		"buildx",
+		"inspect",
+		...(buildxBuilder === undefined ? [] : [buildxBuilder]),
+		"--format",
+		"{{.Driver}}",
+	],
+	{ cwd: repositoryRoot, encoding: "utf8" },
+);
+if (builderDriverResult.status !== 0) {
+	throw new Error(
+		`Inspecting Docker Buildx builder failed: ${builderDriverResult.stderr.trim()}`,
+	);
+}
+const builderDriver = builderDriverResult.stdout.trim();
+if (builderDriver !== "docker-container") {
+	throw new Error(
+		`Image-builder archives require the docker-container Buildx driver, received ${builderDriver || "unknown"}`,
+	);
+}
 const platform = platforms[arch];
 const version = process.env.NARTCTL_VERSION ?? "dev";
 const commit = process.env.NARTCTL_COMMIT ?? capture("git", ["rev-parse", "HEAD"], "unknown");
@@ -71,6 +97,7 @@ rmSync(archivePath, { force: true });
 run("docker", [
 	"buildx",
 	"build",
+	...(buildxBuilder === undefined ? [] : ["--builder", buildxBuilder]),
 	"--platform",
 	`linux/${arch}`,
 	"--build-arg",

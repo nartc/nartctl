@@ -90,12 +90,21 @@ jobs:
       - name: Install pinned Go toolchain
         if: needs.source.outputs.resuming != 'true'
         run: mise install go
-      - name: Require Docker Buildx
+      - name: Create isolated Docker-container BuildKit builder
         if: needs.source.outputs.resuming != 'true'
-        run: docker buildx version
+        env:
+          NARTCTL_BUILDX_BUILDER: nartctl-release-${{ matrix.arch }}
+        run: |
+          docker buildx version
+          docker buildx create \
+            --name "$NARTCTL_BUILDX_BUILDER" \
+            --driver docker-container
+          docker buildx inspect "$NARTCTL_BUILDX_BUILDER" --bootstrap
+          test "$(docker buildx inspect "$NARTCTL_BUILDX_BUILDER" --format '{{.Driver}}')" = docker-container
       - name: Build native trusted image-builder
         if: needs.source.outputs.resuming != 'true'
         env:
+          NARTCTL_BUILDX_BUILDER: nartctl-release-${{ matrix.arch }}
           NARTCTL_COMMIT: ${{ needs.source.outputs.commit }}
           NARTCTL_VERSION: ${{ needs.source.outputs.version }}
         run: node tooling/image-builder/build.mjs "${{ matrix.arch }}"
