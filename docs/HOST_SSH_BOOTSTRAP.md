@@ -795,6 +795,76 @@ runtime directories. Rootless Docker's reported `No cpuset support` warning is
 accepted on Tower: the required `--cpus`, memory, PID, and cgroup-v2 limits were
 enforced successfully and do not use Docker's cpuset option.
 
+#### Host unit compatibility with rootless Docker
+
+The application-release transaction does not install or replace
+`/etc/systemd/system/nartctl-host.service`. It installs the Host, Guest,
+image-builder, manifest, and Host configuration described by schema v3. Treat
+the systemd unit as a separately versioned deployment prerequisite: before
+activating a release that introduces a new runtime dependency, compare the
+installed unit with `deploy/systemd/nartctl-host.service`, install any reviewed
+unit change atomically, run `systemctl daemon-reload`, and inspect the effective
+properties before retrying the application release.
+
+Tower exposed this requirement during the `v0.3.1` upgrade. Its original
+bootstrap unit used `ProtectHome=yes`. In the Host service's mount namespace,
+that setting made `/run/user` inaccessible even though rootless Docker and
+`/run/user/967/docker.sock` were healthy and directly usable by `nartctl`.
+Consequently, the required Docker readiness check returned permission denied,
+the downstream image-builder check was unavailable, the Host reported
+`ready=false`, and the installer's bounded status handshake rolled the attempted
+release back to `v0.2.2`.
+
+SELinux also recorded denied `nnp_transition` attempts from Docker processes,
+but those records were not the cause of the socket failure. The decisive test
+was namespace-specific: the socket worked directly as `nartctl` but its parent
+path was hidden inside the running Host service's mount namespace.
+
+The reviewed unit fixes that boundary with:
+
+```ini
+ProtectHome=read-only
+InaccessiblePaths=/home /root
+```
+
+This leaves real home directories inaccessible while allowing the service to
+traverse the rootless daemon's runtime path. Verify the loaded unit and the
+socket from the Host service's mount namespace after every such change:
+
+```sh
+systemctl show nartctl-host.service \
+    --property=ProtectHome \
+    --property=InaccessiblePaths \
+    --property=NeedDaemonReload
+
+host_pid="$(systemctl show nartctl-host.service --property=MainPID --value)"
+
+sudo nsenter \
+    --target "$host_pid" \
+    --mount \
+    --user \
+    --preserve-credentials \
+    runuser -u nartctl -- \
+    env \
+        HOME=/var/lib/nartctl \
+        XDG_RUNTIME_DIR=/run/user/967 \
+        DOCKER_HOST=unix:///run/user/967/docker.sock \
+        /usr/bin/docker info \
+        --format 'version={{.ServerVersion}} architecture={{.Architecture}} security={{json .SecurityOptions}}'
+```
+
+Discover the service UID and resulting runtime path on each Host; `967` is
+Tower-specific. A successful check must identify the expected architecture and
+include `rootless` in Docker's security options.
+
+Tower installed the corrected unit with SHA-256
+`b07d7e8679c241e9b0ca130d5c1a00cc90d3f258c90828dc9afb62cbb19b24db`
+and retained the bootstrap unit at
+`/etc/systemd/system/nartctl-host.service.pre-docker-00b821a2`. After
+`daemon-reload` and a successful restart, the same `v0.3.1` transaction loaded
+and verified the trusted builder image and completed its Host readiness
+handshake.
+
 A transient systemd probe using the production `nartctl` UID/GID, the Host's
 `unconfined_service_t` SELinux domain, `NoNewPrivileges=yes`, the same protected
 home and filesystem settings, and the same restricted address-family set
@@ -812,6 +882,35 @@ CPUs, 2 GiB memory with no additional swap, and a bounded private tmpfs. The
 container printed `restricted_container=passed` and exited `0`. This gate proves
 the daemon path and builder-style restrictions; loading and exercising the
 immutable nartctl image-builder remains part of the matching release gate.
+
+#### Tower v0.3.1 image-builder checkpoint
+
+Before installing the first schema-v3 application release, Tower upgraded the
+fixed helper to SHA-256
+`e7f28f86256efef38cdb407ab7d1b389c37c9289a4e92e5712ff04f3fafb175d`.
+The prior schema-v2 helper remains recoverable at
+`/usr/local/libexec/nartctl-install-host.schema-v2-6b47267e`. The narrow
+passwordless boundary remained intact: the fixed helper could be invoked
+without a password and rejected empty staging, while unrelated noninteractive
+sudo still required a password.
+
+After correcting the systemd unit, the exact `v0.3.1` transaction succeeded
+with these verified identities:
+
+| Item | Verified identity |
+| --- | --- |
+| Release commit | `49365ef22d6a64b7e2713608677ad60467ba712f` |
+| Host configuration SHA-256 | `62f6ebfca005f5eba41670d9c2ed5674f3ddca293291e34454238384ba987bf4` |
+| Builder image ID | `sha256:9a80e6895c3614aabe5dc61582f75696165c301736c0313e3b05a7b46bfbce7f` |
+| Docker engine | Rootless `29.7.1`, `linux/amd64` |
+| Firecracker and Jailer | `1.15.1` |
+
+The Host reported protocol version `1` and `ready=true`; every required doctor
+check was ready, the authenticated Controller session reconnected, installer
+staging was empty, and no configuration rollback file remained. The doctor
+command still exited `1` solely because the optional Git SSH identity was in its
+approved `needs-owner-unlock` state. Release retention contained the active
+`v0.3.1` and immediately preceding successful `v0.2.2` releases.
 
 The approved Tower service identity is the `nartctl` system user and primary
 group, with `/var/lib/nartctl` as its home/state directory,
