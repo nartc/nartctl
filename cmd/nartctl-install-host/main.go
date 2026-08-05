@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/hostinstall"
 )
@@ -76,6 +77,7 @@ func run() error {
 			OwnerGID: configGID,
 		},
 		Controller: controller,
+		Builders:   dockerBuilderFactory{},
 	}).Install(ctx)
 	if err != nil {
 		return err
@@ -84,6 +86,19 @@ func run() error {
 		SchemaVersion int         `json:"schemaVersion"`
 		Result        interface{} `json:"result"`
 	}{SchemaVersion: 1, Result: result})
+}
+
+type dockerBuilderFactory struct{}
+
+func (dockerBuilderFactory) ForConfig(config host.Config) (hostinstall.BuilderManager, error) {
+	if config.Docker == nil {
+		return nil, errors.New("Host configuration must declare Docker before installing image-builder assets")
+	}
+	return baseimage.DockerEngine{
+		BinaryPath: config.Docker.BinaryPath,
+		Host:       config.Docker.Host,
+		Runner:     baseimage.SystemProcessRunner{},
+	}, nil
 }
 
 func acquireLock() (*os.File, error) {

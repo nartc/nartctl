@@ -708,6 +708,111 @@ left running. This proves the installed binary and API prerequisite path; the
 Phase 1 live-platform gate still requires booting the pinned guest kernel and
 root filesystem under the eventual Host service identity.
 
+### Tower rootless Docker prerequisite
+
+Docker is the architecture-native base-disk construction boundary, not the VM
+runner or a socket exposed to Sandboxes. Tower runs one rootless daemon owned by
+the dedicated `nartctl` service identity. Do not start or enable the rootful
+`docker.service` or `docker.socket`, and do not add either `nartctower` or
+`nartctl` to the root-equivalent `docker` group.
+
+Tower was qualified on Fedora 44 with Docker Engine and CLI `29.7.1`, containerd
+`2.2.6`, RootlessKit `3.0.2`, slirp4netns `1.3.1`, cgroup v2, and the overlayfs
+containerd snapshotter. Install the official Docker RPM repository and packages:
+
+```sh
+sudo dnf config-manager addrepo \
+  --from-repofile https://download.docker.com/linux/fedora/docker-ce.repo
+
+sudo dnf install \
+  docker-ce \
+  docker-ce-cli \
+  containerd.io \
+  docker-buildx-plugin \
+  docker-compose-plugin \
+  docker-ce-rootless-extras \
+  systemd-container \
+  slirp4netns \
+  fuse-overlayfs
+```
+
+Before accepting Docker's repository key, verify fingerprint
+`060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35`. Package installation must
+leave the rootful units inactive and disabled.
+
+Rootless Docker requires `newuidmap`, `newgidmap`, and one collision-free block
+of at least 65,536 subordinate UIDs and GIDs. Inspect all existing allocations
+before choosing ranges; the following values are Tower's verified local record,
+not portable defaults:
+
+```text
+nartctower:524288:65536
+nartctl:589824:65536
+```
+
+Tower assigned the second range and enabled the service account's persistent
+user manager with:
+
+```sh
+sudo usermod \
+  --add-subuids 589824-655359 \
+  --add-subgids 589824-655359 \
+  nartctl
+
+sudo loginctl enable-linger nartctl
+sudo systemctl start user@967.service
+```
+
+UID `967`, its `/run/user/967` runtime directory, and both subordinate ranges
+are machine-local values. A different Host must discover its assigned UID and
+select non-overlapping subordinate ranges rather than copying Tower's numbers.
+
+Because `nartctl` has a nologin shell, use a real systemd user session rather
+than `sudo su` to install its rootless daemon:
+
+```sh
+sudo machinectl shell nartctl@ \
+  /usr/bin/dockerd-rootless-setuptool.sh install
+```
+
+The setup creates and enables
+`/var/lib/nartctl/.config/systemd/user/docker.service`, stores engine data below
+`/var/lib/nartctl/.local/share/docker`, and publishes the socket at
+`/run/user/967/docker.sock`. Tower's reviewed Host configuration records:
+
+```yaml
+docker:
+  binaryPath: /usr/bin/docker
+  host: unix:///run/user/967/docker.sock
+  ownershipMode: rootless
+  expectedArchitecture: amd64
+```
+
+The system `nartctl-host.service` keeps `/home` and `/root` inaccessible and
+mounts `/run/user` read-only in its service namespace. This permits connection
+to the service identity's socket without allowing the Host agent to modify user
+runtime directories. Rootless Docker's reported `No cpuset support` warning is
+accepted on Tower: the required `--cpus`, memory, PID, and cgroup-v2 limits were
+enforced successfully and do not use Docker's cpuset option.
+
+A transient systemd probe using the production `nartctl` UID/GID, the Host's
+`unconfined_service_t` SELinux domain, `NoNewPrivileges=yes`, the same protected
+home and filesystem settings, and the same restricted address-family set
+successfully queried Docker `29.7.1` through the rootless socket. SELinux logged
+denied attempts to transition Docker children into `container_runtime_t`; with
+`NoNewPrivileges` the children correctly remained in the existing
+`unconfined_service_t` Host domain and the Docker request completed. A probe
+started directly as systemd's `init_t` domain is not equivalent and was rejected
+by SELinux, as expected.
+
+Tower's live qualification used the exact AMD64 Debian base digest pinned by the
+image-builder release job and passed a disposable container with no network, a
+read-only root filesystem, `no-new-privileges`, no capabilities, 128 PIDs, two
+CPUs, 2 GiB memory with no additional swap, and a bounded private tmpfs. The
+container printed `restricted_container=passed` and exited `0`. This gate proves
+the daemon path and builder-style restrictions; loading and exercising the
+immutable nartctl image-builder remains part of the matching release gate.
+
 The approved Tower service identity is the `nartctl` system user and primary
 group, with `/var/lib/nartctl` as its home/state directory,
 `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group. Root owns

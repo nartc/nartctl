@@ -7,6 +7,7 @@
 		"biome:ci": "biome ci .",
 		"biome:fix": "biome check --write .",
 		"build": "pnpm -r --if-present build && node tooling/build-go.mjs",
+		"build:image-builder": "node tooling/image-builder/build.mjs",
 		"check:policy": "node tooling/biome/check-policy.mjs",
 		"install:host": "pnpm --filter @nartctl/installer build && tsx tooling/install-host.ts",
 		"test": "pnpm run test:ts && go test ./...",

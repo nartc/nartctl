@@ -25,9 +25,14 @@ const binaryAssets = [
 	{ name: "nartctl-host", os: "darwin", arch: "arm64" },
 	{ name: "nartctl-host", os: "linux", arch: "amd64" },
 ];
+const imageBuilderAssets = ["amd64", "arm64"].map((arch) => ({
+	arch,
+	name: `nartctl-image-builder_${tag}_linux_${arch}.oci.tar`,
+}));
 const expected = [
 	`nartctl-controller_${tag}_darwin_arm64.tar.gz`,
 	...binaryAssets.map((asset) => `${asset.name}_${tag}_${asset.os}_${asset.arch}`),
+	...imageBuilderAssets.map((asset) => asset.name),
 ].sort();
 const actual = readdirSync(releaseRoot).sort();
 if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -64,5 +69,63 @@ for (const asset of binaryAssets) {
 	};
 	if (JSON.stringify(metadata) !== JSON.stringify(expectedMetadata)) {
 		throw new Error(`Release binary metadata mismatch: ${name}`);
+	}
+}
+
+const readArchiveEntry = (archivePath, entry) => {
+	if (
+		!/^[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(entry) ||
+		entry.startsWith("/") ||
+		entry.includes("..")
+	) {
+		throw new Error(`Refusing invalid image archive entry ${entry}`);
+	}
+	const result = spawnSync("tar", ["-xOf", archivePath, entry], {
+		cwd: repositoryRoot,
+		encoding: "utf8",
+		maxBuffer: 1024 * 1024,
+	});
+	if (result.status !== 0) {
+		throw new Error(`Reading ${entry} from ${archivePath} failed: ${result.stderr}`);
+	}
+	return result.stdout;
+};
+
+for (const asset of imageBuilderAssets) {
+	const archivePath = resolve(releaseRoot, asset.name);
+	const archiveManifest = JSON.parse(readArchiveEntry(archivePath, "manifest.json"));
+	const reference = `nartctl-image-builder:${tag}-${asset.arch}`;
+	if (
+		!Array.isArray(archiveManifest) ||
+		archiveManifest.length !== 1 ||
+		!Array.isArray(archiveManifest[0]?.RepoTags) ||
+		archiveManifest[0].RepoTags.length !== 1 ||
+		archiveManifest[0].RepoTags[0] !== reference ||
+		typeof archiveManifest[0].Config !== "string"
+	) {
+		throw new Error(`Image-builder archive manifest mismatch: ${asset.name}`);
+	}
+	const imageConfig = JSON.parse(readArchiveEntry(archivePath, archiveManifest[0].Config));
+	const labels = imageConfig?.config?.Labels;
+	const expectedLabels = {
+		"org.nartctl.format": "nartctl-image-builder-v1",
+		"org.nartctl.name": "nartctl-image-builder",
+		"org.nartctl.version": tag,
+		"org.nartctl.commit": commit,
+		"org.nartctl.os": "linux",
+		"org.nartctl.arch": asset.arch,
+	};
+	const orderedLabels = (value) =>
+		value !== null && typeof value === "object"
+			? Object.fromEntries(
+					Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+				)
+			: value;
+	if (
+		imageConfig?.os !== "linux" ||
+		imageConfig.architecture !== asset.arch ||
+		JSON.stringify(orderedLabels(labels)) !== JSON.stringify(orderedLabels(expectedLabels))
+	) {
+		throw new Error(`Image-builder archive identity mismatch: ${asset.name}`);
 	}
 }

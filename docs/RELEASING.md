@@ -51,8 +51,10 @@ The workflow:
    already has a local tag;
 6. generates bounded Markdown release notes from every commit since the prior
    release;
-7. builds a fresh asset matrix or verifies the recovered matrix, including the
-   calculated version and selected commit embedded in binary metadata;
+7. builds the AMD64 and ARM64 trusted image-builders on native Linux runners,
+   joins them with the macOS-built application assets, or verifies the recovered
+   matrix, including the calculated version and selected commit embedded in
+   binary and closed container-label metadata;
 8. confirms that the workflow commit is still the tip of remote `main` and that
    a recovered source is its ancestor;
 9. rejects an existing published release or an unrelated tag with the calculated
@@ -67,8 +69,9 @@ or ordinary build checks owned by CI. It verifies the exact successful CI run
 through GitHub's Actions API instead. It still performs `release:build` because
 ordinary CI builds use `dev` metadata while the semantic version is selected
 only when the release is dispatched. That selected version and source commit
-must be embedded in the published binaries. `release:verify` then validates the
-release-only asset names, archive contents, and embedded metadata.
+must be embedded in the published binaries and image-builders. `release:verify`
+then validates the seven release-only asset names, controller archive, binary
+trailers, Docker archive identity, and closed builder labels.
 
 Repository release immutability must remain enabled. Published releases and
 their tags are never edited or replaced.

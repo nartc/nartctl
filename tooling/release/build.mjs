@@ -66,6 +66,17 @@ for (const asset of [
 	cpSync(resolve(repositoryRoot, "dist/bin", asset[1]), resolve(releaseRoot, asset[0]));
 }
 
+for (const arch of ["amd64", "arm64"]) {
+	cpSync(
+		resolve(
+			repositoryRoot,
+			"dist/image-builder",
+			`nartctl-image-builder-linux-${arch}.oci.tar`,
+		),
+		resolve(releaseRoot, `nartctl-image-builder_${tag}_linux_${arch}.oci.tar`),
+	);
+}
+
 process.stdout.write(
 	`${readdirSync(releaseRoot)
 		.map((name) => basename(name))

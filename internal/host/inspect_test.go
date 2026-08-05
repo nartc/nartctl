@@ -38,12 +38,18 @@ func TestInspectorReportsHonestReadyTowerInventory(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.15.1", nil
 		},
+		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
+			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
+		},
+		probeBuilder: func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error) {
+			return readyImageBuilderProbe(), nil
+		},
 		probeIdentity: func(context.Context, GitSSHConfig) (Readiness, string) {
 			return ReadinessReady, "pinned identity available"
 		},
 	}}
 
-	inventory := inspector.Inspect(context.Background(), validTestConfig())
+	inventory := inspector.Inspect(context.Background(), validTestConfig(), readyHostBuild())
 	if !inventory.Ready {
 		t.Fatalf("expected ready inventory: %+v", inventory)
 	}
@@ -83,12 +89,18 @@ func TestInspectorSeparatesCoreReadinessFromOwnerUnlock(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.15.1", nil
 		},
+		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
+			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
+		},
+		probeBuilder: func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error) {
+			return readyImageBuilderProbe(), nil
+		},
 		probeIdentity: func(context.Context, GitSSHConfig) (Readiness, string) {
 			return ReadinessNeedsOwnerUnlock, "configured owner SSH agent is unavailable"
 		},
 	}}
 
-	inventory := inspector.Inspect(context.Background(), validTestConfig())
+	inventory := inspector.Inspect(context.Background(), validTestConfig(), readyHostBuild())
 	if !inventory.Ready {
 		t.Fatalf("owner unlock must not make credentialless Host infrastructure unready: %+v", inventory)
 	}
@@ -119,12 +131,18 @@ func TestInspectorRejectsConfiguredCapacityBeyondHardware(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.14.0", nil
 		},
+		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
+			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
+		},
+		probeBuilder: func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error) {
+			return readyImageBuilderProbe(), nil
+		},
 		probeIdentity: func(context.Context, GitSSHConfig) (Readiness, string) {
 			return ReadinessUnavailable, "fingerprint mismatch"
 		},
 	}}
 
-	inventory := inspector.Inspect(context.Background(), validTestConfig())
+	inventory := inspector.Inspect(context.Background(), validTestConfig(), readyHostBuild())
 	if inventory.Ready || inventory.Capacity.Readiness != ReadinessUnavailable {
 		t.Fatalf("expected unavailable inventory: %+v", inventory)
 	}
@@ -133,6 +151,28 @@ func TestInspectorRejectsConfiguredCapacityBeyondHardware(t *testing.T) {
 	}
 	if inventory.Dependencies.KVM.Readiness != ReadinessUnavailable || inventory.Dependencies.Firecracker.Version != "1.14.0" {
 		t.Fatalf("unexpected dependency inventory: %+v", inventory.Dependencies)
+	}
+}
+
+func TestInspectorRejectsMismatchedDockerBoundary(t *testing.T) {
+	t.Parallel()
+
+	config := validTestConfig()
+	status := inspectDocker(context.Background(), func(context.Context, DockerConfig) (dockerProbeResult, error) {
+		return dockerProbeResult{Version: "29.7.1", Architecture: "arm64", OwnershipMode: "desktop"}, nil
+	}, *config.Docker)
+	if status.Readiness != ReadinessUnavailable || !strings.Contains(status.Detail, "architecture arm64") {
+		t.Fatalf("unexpected Docker mismatch: %+v", status)
+	}
+}
+
+func TestNormalizeDockerArchitecture(t *testing.T) {
+	t.Parallel()
+
+	for input, expected := range map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"} {
+		if actual := normalizeDockerArchitecture(input); actual != expected {
+			t.Fatalf("normalize %q: got %q, expected %q", input, actual, expected)
+		}
 	}
 }
 
@@ -182,5 +222,27 @@ func TestAgentIdentityProbeSelectsExactFingerprint(t *testing.T) {
 	}
 	if err := <-serveDone; err != nil && !errors.Is(err, io.EOF) {
 		t.Fatal(err)
+	}
+}
+
+func readyHostBuild() BuildInfo {
+	return BuildInfo{
+		Name:    "nartctl-host",
+		Version: "v0.3.0",
+		Commit:  strings.Repeat("a", 40),
+		OS:      "linux",
+		Arch:    "amd64",
+	}
+}
+
+func readyImageBuilderProbe() imageBuilderProbeResult {
+	build := readyHostBuild()
+	return imageBuilderProbeResult{
+		Name:    "nartctl-image-builder",
+		Version: build.Version,
+		Commit:  build.Commit,
+		OS:      "linux",
+		Arch:    "amd64",
+		ImageID: "sha256:" + strings.Repeat("b", 64),
 	}
 }

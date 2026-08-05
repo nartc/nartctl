@@ -20,9 +20,11 @@ func TestLoadBootIDAndBuildHostHello(t *testing.T) {
 	config := validTestConfig()
 	inventory := Inventory{
 		Dependencies: DependencyInventory{
-			KVM:         ComponentStatus{Readiness: ReadinessReady},
-			Firecracker: ComponentStatus{Readiness: ReadinessReady},
-			Jailer:      ComponentStatus{Readiness: ReadinessReady},
+			KVM:          ComponentStatus{Readiness: ReadinessReady},
+			Firecracker:  ComponentStatus{Readiness: ReadinessReady},
+			Jailer:       ComponentStatus{Readiness: ReadinessReady},
+			Docker:       DockerStatus{Readiness: ReadinessReady},
+			ImageBuilder: ImageBuilderStatus{Readiness: ReadinessReady},
 		},
 		GitSSHIdentity: GitSSHIdentityStatus{
 			DisplayName:          config.GitSSH.DisplayName,
@@ -37,7 +39,7 @@ func TestLoadBootIDAndBuildHostHello(t *testing.T) {
 	if hello.BootID != bootID || hello.AgentVersion != "v0.3.0" || hello.Capacity.MaxVMs != 3 {
 		t.Fatalf("unexpected HostHello runtime metadata: %+v", hello)
 	}
-	if !hello.Dependencies["kvm"] || !hello.Dependencies["firecracker"] || !hello.Dependencies["jailer"] {
+	if !hello.Dependencies["kvm"] || !hello.Dependencies["firecracker"] || !hello.Dependencies["jailer"] || !hello.Dependencies["docker"] || !hello.Dependencies["image-builder"] {
 		t.Fatalf("unexpected HostHello dependencies: %+v", hello.Dependencies)
 	}
 }

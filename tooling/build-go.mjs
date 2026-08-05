@@ -36,6 +36,8 @@ for (const target of [
 	{ command: "nartctl-host", os: "linux", arch: "amd64" },
 	{ command: "nartctl-guest", os: "linux", arch: "arm64" },
 	{ command: "nartctl-guest", os: "linux", arch: "amd64" },
+	{ command: "nartctl-image-builder", os: "linux", arch: "arm64", metadata: false },
+	{ command: "nartctl-image-builder", os: "linux", arch: "amd64", metadata: false },
 	{ command: "nartctl-install-host", os: "linux", arch: "amd64", metadata: false },
 ]) {
 	const binaryPath = resolve(binaryRoot, `${target.command}-${target.os}-${target.arch}`);

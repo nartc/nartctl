@@ -34,6 +34,11 @@ storage:
   dataDir: /var/lib/nartctl
   lowFreeBytes: 42949672960
   criticalFreeBytes: 21474836480
+docker:
+  binaryPath: /usr/bin/docker
+  host: unix:///run/user/967/docker.sock
+  ownershipMode: rootless
+  expectedArchitecture: amd64
 firecracker:
   binaryPath: /usr/local/bin/firecracker
   jailerPath: /usr/local/bin/jailer
@@ -88,6 +93,13 @@ func TestTowerDeploymentConfigMatchesStrictSchema(t *testing.T) {
 		config.Capacity.DefaultDiskGiB*config.Capacity.MaxVMs > config.Capacity.MaxAllocatedDiskGiB {
 		t.Fatalf("Tower must admit three default-size VMs: %+v", config.Capacity)
 	}
+	if config.Docker == nil ||
+		config.Docker.BinaryPath != "/usr/bin/docker" ||
+		config.Docker.Host != "unix:///run/user/967/docker.sock" ||
+		config.Docker.OwnershipMode != "rootless" ||
+		config.Docker.ExpectedArchitecture != "amd64" {
+		t.Fatalf("unexpected Tower Docker configuration: %+v", config.Docker)
+	}
 }
 
 func TestLoadConfigRejectsUnknownFields(t *testing.T) {
@@ -97,6 +109,28 @@ func TestLoadConfigRejectsUnknownFields(t *testing.T) {
 	_, err := LoadConfig(path)
 	if err == nil || !strings.Contains(err.Error(), "field unknown not found") {
 		t.Fatalf("expected unknown-field rejection, got %v", err)
+	}
+}
+
+func TestLoadConfigAcceptsRootlessDockerForFirecracker(t *testing.T) {
+	t.Parallel()
+
+	path := writeConfigFixture(t, validConfigYAML, 0o600)
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Docker == nil || config.Docker.OwnershipMode != "rootless" || config.Docker.ExpectedArchitecture != "amd64" {
+		t.Fatalf("unexpected Docker configuration: %+v", config.Docker)
+	}
+}
+
+func TestLoadConfigRejectsDesktopDockerForFirecracker(t *testing.T) {
+	t.Parallel()
+
+	path := writeConfigFixture(t, strings.Replace(validConfigYAML, "ownershipMode: rootless", "ownershipMode: desktop", 1), 0o600)
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "rootless Docker") {
+		t.Fatalf("unexpected Docker ownership result: %v", err)
 	}
 }
 
@@ -205,6 +239,12 @@ func validTestConfig() Config {
 			DataDir:           "/var/lib/nartctl",
 			LowFreeBytes:      40 * 1024 * 1024 * 1024,
 			CriticalFreeBytes: 20 * 1024 * 1024 * 1024,
+		},
+		Docker: &DockerConfig{
+			BinaryPath:           "/usr/bin/docker",
+			Host:                 "unix:///run/user/967/docker.sock",
+			OwnershipMode:        "rootless",
+			ExpectedArchitecture: "amd64",
 		},
 		Firecracker: FirecrackerConfig{
 			BinaryPath:      "/usr/local/bin/firecracker",

@@ -527,9 +527,12 @@ platform variant.
 The immutable nartctl release includes separate Linux AMD64 and ARM64 OCI
 archives for `nartctl-image-builder`. The installer verifies the GitHub Release
 asset digest before staging the archive, loads it into Docker, verifies the
-resulting image identity, and records that identity in Host configuration and
-inventory. No container registry, floating image tag, or Host-side build of the
-trusted builder is part of production installation.
+resulting image identity, and records that identity in the installed release
+manifest and inventory. The reviewed Host configuration records only the Docker
+binary, Unix-socket endpoint, ownership mode, and expected engine architecture;
+it does not acquire a release-specific mutable field. No container registry,
+floating image tag, or Host-side build of the trusted builder is part of
+production installation.
 
 For one build, the Host reserves the configured image-builder slot, pulls the
 Environment's exact platform OCI digest, verifies Docker selected the declared
@@ -1153,6 +1156,21 @@ belong to Host readiness and the architecture's deliberate machine setup. They
 are not hidden inside a developer bootstrap or installed onto arbitrary
 machines by `mise install`.
 
+The trusted image-builder uses separate, architecture-native Debian 13.2 slim
+base manifests rather than a floating multi-platform tag:
+
+```text
+linux/amd64 sha256:32ccbb2ff8fdcb839bbe9c03c33e4e962b51fe8859249f821638d674b0b88d66
+linux/arm64 sha256:fbecdc3332360d5b232e8bac4fbf2f1ec51f5e5298993e2287ed9482501486b0
+e2fsprogs 1.47.2-3+b11
+```
+
+The release workflow builds each archive on a native Linux runner. The reviewed
+Dockerfile installs only the pinned filesystem tool package and the matching
+static `nartctl-image-builder`, and labels the image with its closed format,
+version, commit, OS, and architecture identity. Changing any base digest or
+package version is a deliberate repository-contract change.
+
 Tower pins Firecracker `v1.15.1` for the Phase 1 vertical slice. Install the
 official `firecracker-v1.15.1-x86_64.tgz` release asset only after its exact size
 of `7622285` bytes and SHA-256 digest
@@ -1185,7 +1203,9 @@ directory, `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group.
 Root owns `/etc/nartctl` and grants the `nartctl` group read/traverse access;
 `nartctl` owns `/var/lib/nartctl`. The systemd unit creates `/run/nartctl` through
 `RuntimeDirectory=nartctl`; setup does not maintain that volatile directory by
-hand. Root continues to own all installed executables and version-switch links.
+hand. It exposes `/run/user` read-only so the service can connect to its rootless
+Docker socket while keeping `/home` and `/root` inaccessible. Root continues to
+own all installed executables and version-switch links.
 
 Host, Guest, image-builder, and the reviewed Host configuration are activated
 as one bounded installation transaction:

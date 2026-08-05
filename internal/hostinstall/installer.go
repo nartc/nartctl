@@ -15,15 +15,18 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
+	"github.com/nartc/nartctl/internal/imagebuilder"
 	"github.com/nartc/nartctl/internal/release"
 )
 
 const (
 	ManifestFileName        = "install-manifest.json"
 	HostConfigFileName      = "host.yaml"
-	ManifestSchemaVersion   = 2
+	ManifestSchemaVersion   = 3
 	MaximumManifestBytes    = 64 * 1024
 	MaximumReleaseAssetSize = 512 * 1024 * 1024
 )
@@ -42,12 +45,23 @@ type Manifest struct {
 	Config          StagedAsset `json:"config"`
 	Host            StagedAsset `json:"host"`
 	Guest           StagedAsset `json:"guest"`
+	Builder         StagedAsset `json:"builder"`
+	BuilderImageID  string      `json:"builderImageId,omitempty"`
 }
 
 type ServiceController interface {
 	Restart(context.Context) error
 	Stop(context.Context) error
 	Status(context.Context) (host.Status, error)
+}
+
+type BuilderManager interface {
+	LoadBuilder(context.Context, string, imagebuilder.BuilderIdentity) (baseimage.BuilderInstallation, error)
+	RemoveBuilder(context.Context, baseimage.BuilderInstallation) error
+}
+
+type BuilderManagerFactory interface {
+	ForConfig(host.Config) (BuilderManager, error)
 }
 
 type Paths struct {
@@ -66,14 +80,16 @@ type Installer struct {
 	Paths      Paths
 	Config     ConfigTarget
 	Controller ServiceController
+	Builders   BuilderManagerFactory
 }
 
 type Result struct {
-	ConfigDigest string      `json:"configDigest"`
-	Tag          string      `json:"tag"`
-	PreviousTag  string      `json:"previousTag"`
-	Status       host.Status `json:"status"`
-	Warnings     []string    `json:"warnings"`
+	ConfigDigest   string      `json:"configDigest"`
+	Tag            string      `json:"tag"`
+	PreviousTag    string      `json:"previousTag"`
+	Status         host.Status `json:"status"`
+	Warnings       []string    `json:"warnings"`
+	BuilderImageID string      `json:"builderImageId"`
 }
 
 type configActivation struct {
@@ -81,7 +97,7 @@ type configActivation struct {
 	hadPrevious bool
 }
 
-func (installer Installer) Install(ctx context.Context) (Result, error) {
+func (installer Installer) Install(ctx context.Context) (result Result, resultErr error) {
 	if err := installer.validate(); err != nil {
 		return Result{}, err
 	}
@@ -143,7 +159,50 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 	}); err != nil {
 		return Result{}, err
 	}
-	if err := writeInstalledManifest(publishDirectory, manifest); err != nil {
+	if err := copyAndVerifyStagedFile(
+		stagingRoot,
+		manifest.Builder,
+		filepath.Join(publishDirectory, "nartctl-image-builder.oci.tar"),
+		0o444,
+	); err != nil {
+		return Result{}, err
+	}
+	stagedConfigPath, stagedConfig, err := installer.stageConfiguration(stagingRoot, manifest.Config)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() {
+		_ = os.Remove(stagedConfigPath)
+	}()
+	builderManager, err := installer.Builders.ForConfig(stagedConfig)
+	if err != nil {
+		return Result{}, fmt.Errorf("configure image-builder manager: %w", err)
+	}
+	builderIdentity := imagebuilder.BuilderIdentity{
+		Name: "nartctl-image-builder", Version: manifest.Tag, Commit: manifest.Commit, OS: "linux", Arch: "amd64",
+	}
+	builderInstallation, err := builderManager.LoadBuilder(
+		ctx,
+		filepath.Join(publishDirectory, "nartctl-image-builder.oci.tar"),
+		builderIdentity,
+	)
+	if err != nil {
+		return Result{}, fmt.Errorf("load candidate image-builder: %w", err)
+	}
+	builderCommitted := false
+	defer func() {
+		if builderCommitted {
+			return
+		}
+		cleanupContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := builderManager.RemoveBuilder(cleanupContext, builderInstallation); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove unactivated image-builder: %w", err))
+		}
+	}()
+	installedManifest := manifest
+	installedManifest.BuilderImageID = builderInstallation.ImageID
+	if err := writeInstalledManifest(publishDirectory, installedManifest); err != nil {
 		return Result{}, err
 	}
 	if err := syncDirectory(publishDirectory); err != nil {
@@ -164,13 +223,6 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
 	}
-	stagedConfigPath, err := installer.stageConfiguration(stagingRoot, manifest.Config)
-	if err != nil {
-		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
-	}
-	defer func() {
-		_ = os.Remove(stagedConfigPath)
-	}()
 	configChange, err := installer.activateConfiguration(stagedConfigPath)
 	if err != nil {
 		return Result{}, installer.removeUnactivatedRelease(targetDirectory, err)
@@ -198,12 +250,13 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 		return Result{}, fmt.Errorf("activate application release %s; prior release restored: %w", manifest.Tag, activationErr)
 	}
 
-	result := Result{
-		ConfigDigest: manifest.Config.Digest,
-		Tag:          manifest.Tag,
-		PreviousTag:  previousTag,
-		Status:       status,
-		Warnings:     []string{},
+	result = Result{
+		ConfigDigest:   manifest.Config.Digest,
+		Tag:            manifest.Tag,
+		PreviousTag:    previousTag,
+		Status:         status,
+		Warnings:       []string{},
+		BuilderImageID: builderInstallation.ImageID,
 	}
 	if err := installer.commitConfiguration(configChange); err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("remove previous Host configuration backup: %v", err))
@@ -214,12 +267,16 @@ func (installer Installer) Install(ctx context.Context) (Result, error) {
 	if err := clearStaging(stagingRoot, manifest); err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("clear installer staging: %v", err))
 	}
+	builderCommitted = true
 	return result, nil
 }
 
 func (installer Installer) validate() error {
 	if installer.Controller == nil {
 		return errors.New("Host service controller is required")
+	}
+	if installer.Builders == nil {
+		return errors.New("image-builder manager factory is required")
 	}
 	for name, path := range map[string]string{
 		"staging":  installer.Paths.Staging,
@@ -283,6 +340,10 @@ func validateManifest(manifest Manifest) error {
 	}
 	expectedHost := fmt.Sprintf("nartctl-host_%s_linux_amd64", manifest.Tag)
 	expectedGuest := fmt.Sprintf("nartctl-guest_%s_linux_amd64", manifest.Tag)
+	expectedBuilder := fmt.Sprintf("nartctl-image-builder_%s_linux_amd64.oci.tar", manifest.Tag)
+	if manifest.BuilderImageID != "" {
+		return errors.New("staged install manifest cannot select a loaded builder image ID")
+	}
 	if manifest.Config.FileName != HostConfigFileName {
 		return fmt.Errorf("unexpected Host configuration name %q", manifest.Config.FileName)
 	}
@@ -292,11 +353,17 @@ func validateManifest(manifest Manifest) error {
 	if manifest.Guest.FileName != expectedGuest {
 		return fmt.Errorf("unexpected Guest asset name %q", manifest.Guest.FileName)
 	}
+	if manifest.Builder.FileName != expectedBuilder {
+		return fmt.Errorf("unexpected image-builder asset name %q", manifest.Builder.FileName)
+	}
 	if err := validateAsset(manifest.Host); err != nil {
 		return fmt.Errorf("invalid Host asset: %w", err)
 	}
 	if err := validateAsset(manifest.Guest); err != nil {
 		return fmt.Errorf("invalid Guest asset: %w", err)
+	}
+	if err := validateAsset(manifest.Builder); err != nil {
+		return fmt.Errorf("invalid image-builder asset: %w", err)
 	}
 	if err := validateStagedFile(manifest.Config, host.MaxConfigBytes); err != nil {
 		return fmt.Errorf("invalid Host configuration: %w", err)
@@ -327,10 +394,11 @@ func validateStagingEntries(root *os.Root, manifest Manifest) error {
 		return fmt.Errorf("list fixed installer staging directory: %w", err)
 	}
 	want := map[string]bool{
-		ManifestFileName:         true,
-		manifest.Config.FileName: true,
-		manifest.Host.FileName:   true,
-		manifest.Guest.FileName:  true,
+		ManifestFileName:          true,
+		manifest.Config.FileName:  true,
+		manifest.Host.FileName:    true,
+		manifest.Guest.FileName:   true,
+		manifest.Builder.FileName: true,
 	}
 	if len(entries) != len(want) {
 		return fmt.Errorf("installer staging contains %d entries, expected %d", len(entries), len(want))
@@ -444,24 +512,24 @@ func copyAndVerifyStagedFile(root *os.Root, staged StagedAsset, destinationPath 
 	return nil
 }
 
-func (installer Installer) stageConfiguration(root *os.Root, staged StagedAsset) (string, error) {
+func (installer Installer) stageConfiguration(root *os.Root, staged StagedAsset) (string, host.Config, error) {
 	parent := filepath.Dir(installer.Config.Path)
 	parentInfo, err := os.Lstat(parent)
 	if err != nil {
-		return "", fmt.Errorf("inspect Host configuration directory: %w", err)
+		return "", host.Config{}, fmt.Errorf("inspect Host configuration directory: %w", err)
 	}
 	if !parentInfo.IsDir() || parentInfo.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("Host configuration directory is not a real directory")
+		return "", host.Config{}, errors.New("Host configuration directory is not a real directory")
 	}
 	if parentInfo.Mode().Perm() != 0o750 {
-		return "", fmt.Errorf("Host configuration directory mode is %04o, expected 0750", parentInfo.Mode().Perm())
+		return "", host.Config{}, fmt.Errorf("Host configuration directory mode is %04o, expected 0750", parentInfo.Mode().Perm())
 	}
 	parentStat, ok := parentInfo.Sys().(*syscall.Stat_t)
 	if !ok {
-		return "", errors.New("Host configuration directory ownership is unavailable")
+		return "", host.Config{}, errors.New("Host configuration directory ownership is unavailable")
 	}
 	if int(parentStat.Uid) != installer.Config.OwnerUID || int(parentStat.Gid) != installer.Config.OwnerGID {
-		return "", fmt.Errorf(
+		return "", host.Config{}, fmt.Errorf(
 			"Host configuration directory owner is %d:%d, expected %d:%d",
 			parentStat.Uid,
 			parentStat.Gid,
@@ -471,7 +539,7 @@ func (installer Installer) stageConfiguration(root *os.Root, staged StagedAsset)
 	}
 	stagedPath := fmt.Sprintf("%s.installing-%d", installer.Config.Path, os.Getpid())
 	if err := copyAndVerifyStagedFile(root, staged, stagedPath, 0o600); err != nil {
-		return "", err
+		return "", host.Config{}, err
 	}
 	removeOnError := true
 	defer func() {
@@ -480,19 +548,20 @@ func (installer Installer) stageConfiguration(root *os.Root, staged StagedAsset)
 		}
 	}()
 	if err := os.Chown(stagedPath, installer.Config.OwnerUID, installer.Config.OwnerGID); err != nil {
-		return "", fmt.Errorf("set staged Host configuration ownership: %w", err)
+		return "", host.Config{}, fmt.Errorf("set staged Host configuration ownership: %w", err)
 	}
 	if err := os.Chmod(stagedPath, 0o640); err != nil {
-		return "", fmt.Errorf("set staged Host configuration mode: %w", err)
+		return "", host.Config{}, fmt.Errorf("set staged Host configuration mode: %w", err)
 	}
-	if _, err := host.LoadConfig(stagedPath); err != nil {
-		return "", fmt.Errorf("validate staged Host configuration: %w", err)
+	config, err := host.LoadConfig(stagedPath)
+	if err != nil {
+		return "", host.Config{}, fmt.Errorf("validate staged Host configuration: %w", err)
 	}
 	if err := syncDirectory(parent); err != nil {
-		return "", err
+		return "", host.Config{}, err
 	}
 	removeOnError = false
-	return stagedPath, nil
+	return stagedPath, config, nil
 }
 
 func (installer Installer) activateConfiguration(stagedPath string) (configActivation, error) {
@@ -729,7 +798,13 @@ func pruneReleases(releasesPath, activeTag, previousTag string) error {
 }
 
 func clearStaging(root *os.Root, manifest Manifest) error {
-	for _, name := range []string{manifest.Host.FileName, manifest.Guest.FileName, manifest.Config.FileName, ManifestFileName} {
+	for _, name := range []string{
+		manifest.Host.FileName,
+		manifest.Guest.FileName,
+		manifest.Builder.FileName,
+		manifest.Config.FileName,
+		ManifestFileName,
+	} {
 		if err := root.Remove(name); err != nil {
 			return err
 		}

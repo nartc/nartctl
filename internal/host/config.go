@@ -35,6 +35,7 @@ type Config struct {
 	Controller    ControllerConfig  `json:"controller" yaml:"controller"`
 	Capacity      CapacityConfig    `json:"capacity" yaml:"capacity"`
 	Storage       StorageConfig     `json:"storage" yaml:"storage"`
+	Docker        *DockerConfig     `json:"docker,omitempty" yaml:"docker,omitempty"`
 	Firecracker   FirecrackerConfig `json:"firecracker" yaml:"firecracker"`
 	OnePassword   OnePasswordConfig `json:"onePassword" yaml:"onePassword"`
 	GitSSH        GitSSHConfig      `json:"gitSsh" yaml:"gitSsh"`
@@ -68,6 +69,13 @@ type StorageConfig struct {
 	DataDir           string `json:"dataDir" yaml:"dataDir"`
 	LowFreeBytes      uint64 `json:"lowFreeBytes" yaml:"lowFreeBytes"`
 	CriticalFreeBytes uint64 `json:"criticalFreeBytes" yaml:"criticalFreeBytes"`
+}
+
+type DockerConfig struct {
+	BinaryPath           string `json:"binaryPath" yaml:"binaryPath"`
+	Host                 string `json:"host" yaml:"host"`
+	OwnershipMode        string `json:"ownershipMode" yaml:"ownershipMode"`
+	ExpectedArchitecture string `json:"expectedArchitecture" yaml:"expectedArchitecture"`
 }
 
 type FirecrackerConfig struct {
@@ -167,6 +175,11 @@ func (config Config) Validate() error {
 	}
 	if err := config.Storage.validate(); err != nil {
 		return fmt.Errorf("storage: %w", err)
+	}
+	if config.Docker != nil {
+		if err := config.Docker.validate(config.Runner); err != nil {
+			return fmt.Errorf("docker: %w", err)
+		}
 	}
 	if config.Runner == "firecracker" {
 		if err := config.Firecracker.validate(); err != nil {
@@ -270,6 +283,39 @@ func (config StorageConfig) validate() error {
 	}
 	if config.LowFreeBytes <= config.CriticalFreeBytes {
 		return errors.New("lowFreeBytes must be greater than criticalFreeBytes")
+	}
+	return nil
+}
+
+func (config DockerConfig) validate(runner string) error {
+	if err := validateAbsolutePath("binaryPath", config.BinaryPath); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(config.Host)
+	if err != nil {
+		return fmt.Errorf("host %q is invalid: %w", config.Host, err)
+	}
+	if parsed.Scheme != "unix" || parsed.Host != "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("host %q must be an absolute unix:/// socket URL", config.Host)
+	}
+	switch config.OwnershipMode {
+	case "rootless":
+		if runner == "vfkit" {
+			return errors.New("vfkit Hosts require Docker Desktop ownership mode")
+		}
+	case "desktop":
+		if runner == "firecracker" {
+			return errors.New("firecracker Hosts require rootless Docker ownership mode")
+		}
+	default:
+		return fmt.Errorf("unsupported ownershipMode %q", config.OwnershipMode)
+	}
+	expectedArchitecture := "arm64"
+	if runner == "firecracker" {
+		expectedArchitecture = "amd64"
+	}
+	if config.ExpectedArchitecture != expectedArchitecture {
+		return fmt.Errorf("expectedArchitecture %q does not match runner architecture %q", config.ExpectedArchitecture, expectedArchitecture)
 	}
 	return nil
 }

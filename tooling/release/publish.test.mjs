@@ -17,6 +17,8 @@ const assetNames = [
 	`nartctl-guest_${tag}_linux_arm64`,
 	`nartctl-host_${tag}_darwin_arm64`,
 	`nartctl-host_${tag}_linux_amd64`,
+	`nartctl-image-builder_${tag}_linux_amd64.oci.tar`,
+	`nartctl-image-builder_${tag}_linux_arm64.oci.tar`,
 ];
 
 const jsonResponse = (body, status = 200) =>
@@ -117,21 +119,21 @@ describe("release publication", () => {
 				request: queuedRequest(responses, calls),
 			});
 
-			expect(calls).toHaveLength(10);
+			expect(calls).toHaveLength(5 + assetNames.length);
 			expect(JSON.parse(calls[2].init.body)).toMatchObject({
 				body: notes,
 				draft: true,
 				tag_name: tag,
 				target_commitish: commit,
 			});
-			expect(calls[8]).toMatchObject({
+			expect(calls[3 + assetNames.length]).toMatchObject({
 				init: {
 					body: JSON.stringify({ draft: false, tag_name: tag, target_commitish: commit }),
 					method: "PATCH",
 				},
 				url: "https://api.example/repos/nartc/nartctl/releases/42",
 			});
-			expect(calls[9].url).toContain(`/git/ref/tags/${tag}`);
+			expect(calls[4 + assetNames.length].url).toContain(`/git/ref/tags/${tag}`);
 			expect(calls[0].init.headers.Authorization).toBe("Bearer workflow-token");
 		});
 	});

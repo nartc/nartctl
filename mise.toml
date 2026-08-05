@@ -64,6 +64,10 @@ run = [
 [tasks.build]
 run = "pnpm run build"
 
+[tasks."build:image-builder"]
+description = "Build one exact native OCI image-builder archive"
+run = "pnpm run build:image-builder --"
+
 [tasks."release:build"]
 run = "node tooling/release/build.mjs"
 

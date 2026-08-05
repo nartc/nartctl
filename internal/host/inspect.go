@@ -3,12 +3,14 @@ package host
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -20,10 +22,13 @@ import (
 const (
 	InventorySchemaVersion = 1
 	DoctorSchemaVersion    = 1
+	InstalledManifestPath  = "/opt/nartctl/current/install-manifest.json"
 	maxVersionOutputBytes  = 64 * 1024
 	maxPrivateKeyBytes     = 1024 * 1024
 	defaultProbeTimeout    = 5 * time.Second
 )
+
+var dockerImageIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type Readiness string
 
@@ -36,6 +41,25 @@ const (
 type ComponentStatus struct {
 	Readiness Readiness `json:"readiness"`
 	Version   string    `json:"version,omitempty"`
+	Detail    string    `json:"detail"`
+}
+
+type DockerStatus struct {
+	Readiness     Readiness `json:"readiness"`
+	Version       string    `json:"version,omitempty"`
+	Architecture  string    `json:"architecture,omitempty"`
+	OwnershipMode string    `json:"ownershipMode,omitempty"`
+	Detail        string    `json:"detail"`
+}
+
+type ImageBuilderStatus struct {
+	Readiness Readiness `json:"readiness"`
+	Name      string    `json:"name,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Commit    string    `json:"commit,omitempty"`
+	OS        string    `json:"os,omitempty"`
+	Arch      string    `json:"arch,omitempty"`
+	ImageID   string    `json:"imageId,omitempty"`
 	Detail    string    `json:"detail"`
 }
 
@@ -66,9 +90,11 @@ type StorageInventory struct {
 }
 
 type DependencyInventory struct {
-	KVM         ComponentStatus `json:"kvm"`
-	Firecracker ComponentStatus `json:"firecracker"`
-	Jailer      ComponentStatus `json:"jailer"`
+	KVM          ComponentStatus    `json:"kvm"`
+	Firecracker  ComponentStatus    `json:"firecracker"`
+	Jailer       ComponentStatus    `json:"jailer"`
+	Docker       DockerStatus       `json:"docker"`
+	ImageBuilder ImageBuilderStatus `json:"imageBuilder"`
 }
 
 type Inventory struct {
@@ -113,7 +139,24 @@ type inspectorDependencies struct {
 	probeDataDir  func(string) error
 	probeKVM      func(string) error
 	probeVersion  func(context.Context, string) (string, error)
+	probeDocker   func(context.Context, DockerConfig) (dockerProbeResult, error)
+	probeBuilder  func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error)
 	probeIdentity func(context.Context, GitSSHConfig) (Readiness, string)
+}
+
+type dockerProbeResult struct {
+	Version       string
+	Architecture  string
+	OwnershipMode string
+}
+
+type imageBuilderProbeResult struct {
+	Name    string
+	Version string
+	Commit  string
+	OS      string
+	Arch    string
+	ImageID string
 }
 
 type Inspector struct {
@@ -128,11 +171,13 @@ func NewInspector() Inspector {
 		probeDataDir:  probeDataDirectoryAccess,
 		probeKVM:      probeKVMAccess,
 		probeVersion:  probeExecutableVersion,
+		probeDocker:   probeDockerEngine,
+		probeBuilder:  probeInstalledImageBuilder,
 		probeIdentity: probeGitSSHIdentity,
 	}}
 }
 
-func (inspector Inspector) Inspect(ctx context.Context, config Config) Inventory {
+func (inspector Inspector) Inspect(ctx context.Context, config Config, build BuildInfo) Inventory {
 	dependencies := inspector.resolvedDependencies()
 	inventory := Inventory{
 		SchemaVersion: InventorySchemaVersion,
@@ -154,9 +199,11 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config) Inventory
 			Detail:            "storage has not been inspected",
 		},
 		Dependencies: DependencyInventory{
-			KVM:         unavailableComponent("KVM has not been inspected"),
-			Firecracker: unavailableComponent("Firecracker has not been inspected"),
-			Jailer:      unavailableComponent("Jailer has not been inspected"),
+			KVM:          unavailableComponent("KVM has not been inspected"),
+			Firecracker:  unavailableComponent("Firecracker has not been inspected"),
+			Jailer:       unavailableComponent("Jailer has not been inspected"),
+			Docker:       unavailableDocker("Docker has not been inspected"),
+			ImageBuilder: unavailableImageBuilder("image-builder has not been inspected"),
 		},
 		GitSSHIdentity: GitSSHIdentityStatus{
 			DisplayName:          config.GitSSH.DisplayName,
@@ -194,6 +241,16 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config) Inventory
 		inventory.Dependencies.Firecracker = inspectExecutable(ctx, dependencies.probeVersion, config.Firecracker.BinaryPath, "Firecracker", config.Firecracker.ExpectedVersion)
 		inventory.Dependencies.Jailer = inspectExecutable(ctx, dependencies.probeVersion, config.Firecracker.JailerPath, "Jailer", config.Firecracker.ExpectedVersion)
 	}
+	if config.Docker == nil {
+		inventory.Dependencies.Docker = unavailableDocker("Docker is not configured")
+	} else {
+		inventory.Dependencies.Docker = inspectDocker(ctx, dependencies.probeDocker, *config.Docker)
+		if inventory.Dependencies.Docker.Readiness == ReadinessReady {
+			inventory.Dependencies.ImageBuilder = inspectImageBuilder(ctx, dependencies.probeBuilder, *config.Docker, build)
+		} else {
+			inventory.Dependencies.ImageBuilder = unavailableImageBuilder("image-builder inspection requires the configured Docker engine")
+		}
+	}
 
 	inventory.GitSSHIdentity.Readiness, inventory.GitSSHIdentity.Detail = dependencies.probeIdentity(ctx, config.GitSSH)
 	inventory.Ready = platformMatches(config.Platform, dependencies.goos, dependencies.goarch) &&
@@ -201,7 +258,9 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config) Inventory
 		inventory.Storage.Readiness == ReadinessReady &&
 		inventory.Dependencies.KVM.Readiness == ReadinessReady &&
 		inventory.Dependencies.Firecracker.Readiness == ReadinessReady &&
-		inventory.Dependencies.Jailer.Readiness == ReadinessReady
+		inventory.Dependencies.Jailer.Readiness == ReadinessReady &&
+		inventory.Dependencies.Docker.Readiness == ReadinessReady &&
+		inventory.Dependencies.ImageBuilder.Readiness == ReadinessReady
 	return inventory
 }
 
@@ -225,6 +284,12 @@ func (inspector Inspector) resolvedDependencies() inspectorDependencies {
 	if dependencies.probeVersion == nil {
 		dependencies.probeVersion = probeExecutableVersion
 	}
+	if dependencies.probeDocker == nil {
+		dependencies.probeDocker = probeDockerEngine
+	}
+	if dependencies.probeBuilder == nil {
+		dependencies.probeBuilder = probeInstalledImageBuilder
+	}
 	if dependencies.probeIdentity == nil {
 		dependencies.probeIdentity = probeGitSSHIdentity
 	}
@@ -239,6 +304,8 @@ func (inventory Inventory) Doctor() DoctorReport {
 		{Name: "kvm", Readiness: inventory.Dependencies.KVM.Readiness, Required: true, Detail: inventory.Dependencies.KVM.Detail},
 		{Name: "firecracker", Readiness: inventory.Dependencies.Firecracker.Readiness, Required: true, Detail: inventory.Dependencies.Firecracker.Detail},
 		{Name: "jailer", Readiness: inventory.Dependencies.Jailer.Readiness, Required: true, Detail: inventory.Dependencies.Jailer.Detail},
+		{Name: "docker", Readiness: inventory.Dependencies.Docker.Readiness, Required: true, Detail: inventory.Dependencies.Docker.Detail},
+		{Name: "image-builder", Readiness: inventory.Dependencies.ImageBuilder.Readiness, Required: true, Detail: inventory.Dependencies.ImageBuilder.Detail},
 		{Name: "git-ssh-identity", Readiness: inventory.GitSSHIdentity.Readiness, Required: false, Detail: inventory.GitSSHIdentity.Detail},
 	}
 	healthy := true
@@ -296,6 +363,53 @@ func inspectExecutable(ctx context.Context, probe func(context.Context, string) 
 	return readyComponent(name+" version matches the pinned prerequisite", version)
 }
 
+func inspectDocker(ctx context.Context, probe func(context.Context, DockerConfig) (dockerProbeResult, error), config DockerConfig) DockerStatus {
+	result, err := probe(ctx, config)
+	if err != nil {
+		return unavailableDocker("Docker engine probe failed: " + err.Error())
+	}
+	status := DockerStatus{
+		Version:       result.Version,
+		Architecture:  result.Architecture,
+		OwnershipMode: result.OwnershipMode,
+	}
+	if result.Architecture != config.ExpectedArchitecture {
+		status.Readiness = ReadinessUnavailable
+		status.Detail = fmt.Sprintf("Docker engine architecture %s does not match expected %s", result.Architecture, config.ExpectedArchitecture)
+		return status
+	}
+	if result.OwnershipMode != config.OwnershipMode {
+		status.Readiness = ReadinessUnavailable
+		status.Detail = fmt.Sprintf("Docker engine ownership mode %s does not match expected %s", result.OwnershipMode, config.OwnershipMode)
+		return status
+	}
+	status.Readiness = ReadinessReady
+	status.Detail = fmt.Sprintf("Docker %s is available as %s on %s", result.Version, result.OwnershipMode, result.Architecture)
+	return status
+}
+
+func inspectImageBuilder(
+	ctx context.Context,
+	probe func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error),
+	config DockerConfig,
+	build BuildInfo,
+) ImageBuilderStatus {
+	result, err := probe(ctx, config, build)
+	if err != nil {
+		return unavailableImageBuilder("installed image-builder probe failed: " + err.Error())
+	}
+	return ImageBuilderStatus{
+		Readiness: ReadinessReady,
+		Name:      result.Name,
+		Version:   result.Version,
+		Commit:    result.Commit,
+		OS:        result.OS,
+		Arch:      result.Arch,
+		ImageID:   result.ImageID,
+		Detail:    "installed image-builder identity matches the active Host release",
+	}
+}
+
 func platformMatches(platform, goos, goarch string) bool {
 	switch platform {
 	case "linux-amd64-firecracker-v1":
@@ -335,6 +449,169 @@ func probeExecutableVersion(ctx context.Context, path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("unrecognized version output %q", strings.TrimSpace(output.String()))
+}
+
+func probeDockerEngine(ctx context.Context, config DockerConfig) (dockerProbeResult, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
+	defer cancel()
+	format := `{"version":{{json .ServerVersion}},"operatingSystem":{{json .OperatingSystem}},"architecture":{{json .Architecture}},"securityOptions":{{json .SecurityOptions}}}`
+	command := exec.CommandContext(probeCtx, config.BinaryPath, "--host", config.Host, "info", "--format", format)
+	output := &boundedWriter{maximum: maxVersionOutputBytes}
+	command.Stdout = output
+	command.Stderr = output
+	if err := command.Run(); err != nil {
+		return dockerProbeResult{}, fmt.Errorf("execute Docker info: %w: %s", err, strings.TrimSpace(output.String()))
+	}
+	if output.exceeded {
+		return dockerProbeResult{}, fmt.Errorf("Docker info output exceeds %d bytes", maxVersionOutputBytes)
+	}
+	var info struct {
+		Version         string   `json:"version"`
+		OperatingSystem string   `json:"operatingSystem"`
+		Architecture    string   `json:"architecture"`
+		SecurityOptions []string `json:"securityOptions"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(output.String()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&info); err != nil {
+		return dockerProbeResult{}, fmt.Errorf("decode Docker info: %w", err)
+	}
+	if err := ensureJSONEOF(decoder); err != nil {
+		return dockerProbeResult{}, fmt.Errorf("decode Docker info: %w", err)
+	}
+	architecture := normalizeDockerArchitecture(info.Architecture)
+	if info.Version == "" || architecture == "" {
+		return dockerProbeResult{}, errors.New("Docker info omitted its version or architecture")
+	}
+	ownershipMode := "rootful"
+	for _, option := range info.SecurityOptions {
+		if option == "name=rootless" || option == "rootless" {
+			ownershipMode = "rootless"
+			break
+		}
+	}
+	if ownershipMode == "rootful" && strings.Contains(strings.ToLower(info.OperatingSystem), "docker desktop") {
+		ownershipMode = "desktop"
+	}
+	return dockerProbeResult{Version: info.Version, Architecture: architecture, OwnershipMode: ownershipMode}, nil
+}
+
+func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build BuildInfo) (imageBuilderProbeResult, error) {
+	file, err := os.Open(InstalledManifestPath)
+	if err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("open installed release manifest: %w", err)
+	}
+	defer file.Close()
+	contents, err := io.ReadAll(io.LimitReader(file, maxVersionOutputBytes+1))
+	if err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("read installed release manifest: %w", err)
+	}
+	if len(contents) > maxVersionOutputBytes {
+		return imageBuilderProbeResult{}, fmt.Errorf("installed release manifest exceeds %d bytes", maxVersionOutputBytes)
+	}
+	var manifest struct {
+		SchemaVersion   int             `json:"schemaVersion"`
+		Tag             string          `json:"tag"`
+		Commit          string          `json:"commit"`
+		ProtocolVersion int             `json:"protocolVersion"`
+		Config          json.RawMessage `json:"config"`
+		Host            json.RawMessage `json:"host"`
+		Guest           json.RawMessage `json:"guest"`
+		Builder         json.RawMessage `json:"builder"`
+		BuilderImageID  string          `json:"builderImageId"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("decode installed release manifest: %w", err)
+	}
+	if err := ensureJSONEOF(decoder); err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("decode installed release manifest: %w", err)
+	}
+	if manifest.SchemaVersion != 3 {
+		return imageBuilderProbeResult{}, fmt.Errorf("installed release manifest schema is %d, expected 3", manifest.SchemaVersion)
+	}
+	if manifest.Tag != build.Version || manifest.Commit != build.Commit {
+		return imageBuilderProbeResult{}, errors.New("installed release manifest does not match the running Host build")
+	}
+	if !dockerImageIDPattern.MatchString(manifest.BuilderImageID) {
+		return imageBuilderProbeResult{}, errors.New("installed release manifest has an invalid image-builder ID")
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
+	defer cancel()
+	format := `{"id":{{json .Id}},"labels":{{json .Config.Labels}}}`
+	command := exec.CommandContext(
+		probeCtx,
+		config.BinaryPath,
+		"--host",
+		config.Host,
+		"image",
+		"inspect",
+		"--format",
+		format,
+		manifest.BuilderImageID,
+	)
+	output := &boundedWriter{maximum: maxVersionOutputBytes}
+	command.Stdout = output
+	command.Stderr = output
+	if err := command.Run(); err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("inspect installed image-builder: %w: %s", err, strings.TrimSpace(output.String()))
+	}
+	if output.exceeded {
+		return imageBuilderProbeResult{}, fmt.Errorf("image-builder inspection exceeds %d bytes", maxVersionOutputBytes)
+	}
+	var image struct {
+		ID     string            `json:"id"`
+		Labels map[string]string `json:"labels"`
+	}
+	decoder = json.NewDecoder(strings.NewReader(output.String()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&image); err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("decode image-builder inspection: %w", err)
+	}
+	if err := ensureJSONEOF(decoder); err != nil {
+		return imageBuilderProbeResult{}, fmt.Errorf("decode image-builder inspection: %w", err)
+	}
+	expected := imageBuilderProbeResult{
+		Name:    "nartctl-image-builder",
+		Version: build.Version,
+		Commit:  build.Commit,
+		OS:      "linux",
+		Arch:    config.ExpectedArchitecture,
+		ImageID: manifest.BuilderImageID,
+	}
+	if image.ID != expected.ImageID {
+		return imageBuilderProbeResult{}, errors.New("Docker returned a different installed image-builder ID")
+	}
+	expectedLabels := map[string]string{
+		"org.nartctl.format":  "nartctl-image-builder-v1",
+		"org.nartctl.name":    expected.Name,
+		"org.nartctl.version": expected.Version,
+		"org.nartctl.commit":  expected.Commit,
+		"org.nartctl.os":      expected.OS,
+		"org.nartctl.arch":    expected.Arch,
+	}
+	if len(image.Labels) != len(expectedLabels) {
+		return imageBuilderProbeResult{}, errors.New("installed image-builder has an unexpected label set")
+	}
+	for name, value := range expectedLabels {
+		if image.Labels[name] != value {
+			return imageBuilderProbeResult{}, fmt.Errorf("installed image-builder label %q does not match the active Host release", name)
+		}
+	}
+	return expected, nil
+}
+
+func normalizeDockerArchitecture(architecture string) string {
+	switch strings.ToLower(strings.TrimSpace(architecture)) {
+	case "amd64", "x86_64":
+		return "amd64"
+	case "arm64", "aarch64":
+		return "arm64"
+	default:
+		return strings.ToLower(strings.TrimSpace(architecture))
+	}
 }
 
 func probeGitSSHIdentity(ctx context.Context, config GitSSHConfig) (Readiness, string) {
@@ -415,6 +692,14 @@ func readyComponent(detail, version string) ComponentStatus {
 
 func unavailableComponent(detail string) ComponentStatus {
 	return ComponentStatus{Readiness: ReadinessUnavailable, Detail: detail}
+}
+
+func unavailableDocker(detail string) DockerStatus {
+	return DockerStatus{Readiness: ReadinessUnavailable, Detail: detail}
+}
+
+func unavailableImageBuilder(detail string) ImageBuilderStatus {
+	return ImageBuilderStatus{Readiness: ReadinessUnavailable, Detail: detail}
 }
 
 func readinessForBool(value bool) Readiness {

@@ -87,7 +87,7 @@ func runServe(arguments []string) error {
 		return err
 	}
 	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	inventory := host.NewInspector().Inspect(inspectionCtx, config)
+	inventory := host.NewInspector().Inspect(inspectionCtx, config, currentBuild())
 	inspectionCancel()
 	bootID, err := host.LoadBootID(host.DefaultBootIDPath)
 	if err != nil {
@@ -192,7 +192,7 @@ func runDoctor(arguments []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	report := host.NewInspector().Inspect(ctx, config).Doctor()
+	report := host.NewInspector().Inspect(ctx, config, currentBuild()).Doctor()
 	if *jsonOutput {
 		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 			return err
@@ -229,7 +229,7 @@ func runInventory(arguments []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	inventory := host.NewInspector().Inspect(ctx, config)
+	inventory := host.NewInspector().Inspect(ctx, config, currentBuild())
 	if *jsonOutput {
 		return json.NewEncoder(os.Stdout).Encode(inventory)
 	}
@@ -242,7 +242,7 @@ func runInventory(arguments []string) error {
 		inventory.Capacity.Limits.MaxAllocatedMemoryMiB,
 	)
 	fmt.Printf("storage free_bytes=%d total_bytes=%d pressure=%s\n", inventory.Storage.FreeBytes, inventory.Storage.TotalBytes, inventory.Storage.Pressure)
-	fmt.Printf("kvm=%s firecracker=%s jailer=%s\n", inventory.Dependencies.KVM.Readiness, inventory.Dependencies.Firecracker.Readiness, inventory.Dependencies.Jailer.Readiness)
+	fmt.Printf("kvm=%s firecracker=%s jailer=%s docker=%s image_builder=%s\n", inventory.Dependencies.KVM.Readiness, inventory.Dependencies.Firecracker.Readiness, inventory.Dependencies.Jailer.Readiness, inventory.Dependencies.Docker.Readiness, inventory.Dependencies.ImageBuilder.Readiness)
 	fmt.Printf("git_ssh=%s name=%s fingerprint=%s\n", inventory.GitSSHIdentity.Readiness, inventory.GitSSHIdentity.DisplayName, inventory.GitSSHIdentity.PublicKeyFingerprint)
 	return nil
 }

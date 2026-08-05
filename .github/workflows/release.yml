@@ -22,7 +22,97 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      resuming: ${{ steps.source.outputs.resuming }}
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Releases must be dispatched from main" >&2
+          exit 1
+      - name: Require the scoped release credential
+        env:
+          NARTCTL_RELEASE_TOKEN: ${{ secrets.NARTCTL_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$NARTCTL_RELEASE_TOKEN" ]; then
+            echo "NARTCTL_RELEASE_TOKEN is required" >&2
+            exit 1
+          fi
+      - name: Check out selected main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Plan candidate version
+        id: candidate
+        env:
+          RELEASE_BUMP: ${{ inputs.bump }}
+        run: node tooling/release/plan.mjs
+      - name: Select a fresh or recoverable release source
+        id: source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NARTCTL_COMMIT: ${{ steps.candidate.outputs.commit }}
+          NARTCTL_VERSION: ${{ steps.candidate.outputs.version }}
+        run: node tooling/release/prepare.mjs
+      - name: Require successful CI for the exact release source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NARTCTL_COMMIT: ${{ steps.source.outputs.commit }}
+        run: node tooling/release/require-ci.mjs
+
+  image-builders:
+    needs: source
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out exact release source
+        if: needs.source.outputs.resuming != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.source.outputs.commit }}
+      - name: Install mise
+        if: needs.source.outputs.resuming != 'true'
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          install: false
+      - name: Install pinned Go toolchain
+        if: needs.source.outputs.resuming != 'true'
+        run: mise install go
+      - name: Require Docker Buildx
+        if: needs.source.outputs.resuming != 'true'
+        run: docker buildx version
+      - name: Build native trusted image-builder
+        if: needs.source.outputs.resuming != 'true'
+        env:
+          NARTCTL_COMMIT: ${{ needs.source.outputs.commit }}
+          NARTCTL_VERSION: ${{ needs.source.outputs.version }}
+        run: node tooling/image-builder/build.mjs "${{ matrix.arch }}"
+      - name: Upload native trusted image-builder
+        if: needs.source.outputs.resuming != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nartctl-image-builder-${{ matrix.arch }}
+          path: dist/image-builder/nartctl-image-builder-linux-${{ matrix.arch }}.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   release:
+    needs:
+      - source
+      - image-builders
     runs-on: macos-15
     steps:
       - name: Require the main branch
@@ -88,6 +178,25 @@ jobs:
           NARTCTL_CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
           NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
         run: test "$NARTCTL_VERSION" = "$NARTCTL_CANDIDATE_VERSION"
+      - name: Require the shared release source to remain unchanged
+        env:
+          NARTCTL_SHARED_COMMIT: ${{ needs.source.outputs.commit }}
+          NARTCTL_SHARED_RESUMING: ${{ needs.source.outputs.resuming }}
+          NARTCTL_SHARED_VERSION: ${{ needs.source.outputs.version }}
+          NARTCTL_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          NARTCTL_SOURCE_RESUMING: ${{ steps.source.outputs.resuming }}
+          NARTCTL_VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          test "$NARTCTL_SHARED_COMMIT" = "$NARTCTL_SOURCE_COMMIT"
+          test "$NARTCTL_SHARED_RESUMING" = "$NARTCTL_SOURCE_RESUMING"
+          test "$NARTCTL_SHARED_VERSION" = "$NARTCTL_VERSION"
+      - name: Download native trusted image-builders
+        if: steps.source.outputs.resuming != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: nartctl-image-builder-*
+          path: dist/image-builder
+          merge-multiple: true
       - name: Build exact asset matrix
         if: steps.source.outputs.resuming != 'true'
         env:

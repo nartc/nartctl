@@ -24,6 +24,11 @@ storage:
   dataDir: /var/lib/nartctl
   lowFreeBytes: 42949672960
   criticalFreeBytes: 21474836480
+docker:
+  binaryPath: /usr/bin/docker
+  host: unix:///run/user/967/docker.sock
+  ownershipMode: rootless
+  expectedArchitecture: amd64
 firecracker:
   binaryPath: /usr/local/bin/firecracker
   jailerPath: /usr/local/bin/jailer

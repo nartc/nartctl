@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
+	"github.com/nartc/nartctl/internal/imagebuilder"
 	"github.com/nartc/nartctl/internal/release"
 )
 
@@ -67,6 +69,39 @@ type fakeController struct {
 	statuses []fakeStatus
 }
 
+type fakeBuilderFactory struct {
+	manager *fakeBuilderManager
+}
+
+func (factory fakeBuilderFactory) ForConfig(host.Config) (BuilderManager, error) {
+	return factory.manager, nil
+}
+
+type fakeBuilderManager struct {
+	loads     int
+	removes   int
+	loadError error
+}
+
+func (manager *fakeBuilderManager) LoadBuilder(_ context.Context, path string, identity imagebuilder.BuilderIdentity) (baseimage.BuilderInstallation, error) {
+	manager.loads++
+	if manager.loadError != nil {
+		return baseimage.BuilderInstallation{}, manager.loadError
+	}
+	if filepath.Base(path) != "nartctl-image-builder.oci.tar" {
+		return baseimage.BuilderInstallation{}, errors.New("unexpected image-builder archive path")
+	}
+	if identity.Name != "nartctl-image-builder" || identity.Version != testTag || identity.Commit != testCommit || identity.Arch != "amd64" {
+		return baseimage.BuilderInstallation{}, errors.New("unexpected image-builder identity")
+	}
+	return baseimage.BuilderInstallation{ImageID: "sha256:" + strings.Repeat("3", 64), Identity: identity}, nil
+}
+
+func (manager *fakeBuilderManager) RemoveBuilder(context.Context, baseimage.BuilderInstallation) error {
+	manager.removes++
+	return nil
+}
+
 type fakeStatus struct {
 	status host.Status
 	err    error
@@ -106,6 +141,9 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 	if result.ConfigDigest != fixture.manifest.Config.Digest {
 		t.Fatalf("unexpected installed configuration digest %q", result.ConfigDigest)
 	}
+	if result.BuilderImageID != "sha256:"+strings.Repeat("3", 64) {
+		t.Fatalf("unexpected installed image-builder ID %q", result.BuilderImageID)
+	}
 	encodedResult, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +154,9 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 	if controller.restarts != 1 || controller.stops != 0 {
 		t.Fatalf("unexpected service operations: restarts=%d stops=%d", controller.restarts, controller.stops)
 	}
+	if fixture.builders.loads != 1 || fixture.builders.removes != 0 {
+		t.Fatalf("unexpected image-builder operations: loads=%d removes=%d", fixture.builders.loads, fixture.builders.removes)
+	}
 	target, err := os.Readlink(fixture.paths.Current)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +164,7 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 	if target != filepath.Join("releases", testTag) {
 		t.Fatalf("unexpected current target %q", target)
 	}
-	for _, name := range []string{"nartctl-host", "nartctl-guest", ManifestFileName} {
+	for _, name := range []string{"nartctl-host", "nartctl-guest", "nartctl-image-builder.oci.tar", ManifestFileName} {
 		info, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag, name))
 		if err != nil {
 			t.Fatal(err)
@@ -310,6 +351,7 @@ type installFixture struct {
 	paths    Paths
 	config   ConfigTarget
 	manifest Manifest
+	builders *fakeBuilderManager
 }
 
 func makeInstallFixture(t *testing.T) installFixture {
@@ -323,6 +365,11 @@ func makeInstallFixture(t *testing.T) installFixture {
 	guestName := "nartctl-guest_" + testTag + "_linux_amd64"
 	hostAsset := writeBinary(t, staging, hostName, "nartctl-host")
 	guestAsset := writeBinary(t, staging, guestName, "nartctl-guest")
+	builderName := "nartctl-image-builder_" + testTag + "_linux_amd64.oci.tar"
+	builderContents := []byte("fixture image-builder archive")
+	if err := os.WriteFile(filepath.Join(staging, builderName), builderContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	configContents := []byte(testConfig)
 	if err := os.WriteFile(filepath.Join(staging, HostConfigFileName), configContents, 0o600); err != nil {
 		t.Fatal(err)
@@ -335,6 +382,7 @@ func makeInstallFixture(t *testing.T) installFixture {
 		Config:          stagedAsset(HostConfigFileName, configContents),
 		Host:            hostAsset,
 		Guest:           guestAsset,
+		Builder:         stagedAsset(builderName, builderContents),
 	}
 	writeManifest(t, staging, manifest)
 	applicationRoot := filepath.Join(root, "opt", "nartctl")
@@ -354,11 +402,15 @@ func makeInstallFixture(t *testing.T) installFixture {
 			OwnerGID: os.Getgid(),
 		},
 		manifest: manifest,
+		builders: &fakeBuilderManager{},
 	}
 }
 
 func (fixture installFixture) installer(controller ServiceController) Installer {
-	return Installer{Paths: fixture.paths, Config: fixture.config, Controller: controller}
+	return Installer{
+		Paths: fixture.paths, Config: fixture.config, Controller: controller,
+		Builders: fakeBuilderFactory{manager: fixture.builders},
+	}
 }
 
 func writeManifest(t *testing.T, staging string, manifest Manifest) {

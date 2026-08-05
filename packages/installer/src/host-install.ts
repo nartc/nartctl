@@ -30,6 +30,7 @@ const HostStatus = Schema.Struct({
 const RemoteInstallResponse = Schema.Struct({
 	schemaVersion: Schema.Literal(1),
 	result: Schema.Struct({
+		builderImageId: Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/)),
 		configDigest: Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/)),
 		tag: Schema.String,
 		previousTag: Schema.String,
@@ -139,16 +140,23 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const hostConfig = yield* prepareHostConfig(request.hostConfigPath);
 			const hostAssetName = `nartctl-host_${request.tag}_linux_amd64`;
 			const guestAssetName = `nartctl-guest_${request.tag}_linux_amd64`;
-			const [hostAsset, guestAsset] = yield* Effect.all(
+			const builderAssetName = `nartctl-image-builder_${request.tag}_linux_amd64.oci.tar`;
+			const [hostAsset, guestAsset, builderAsset] = yield* Effect.all(
 				[
 					downloadVerifiedReleaseAsset(request.source, request.tag, hostAssetName),
 					downloadVerifiedReleaseAsset(request.source, request.tag, guestAssetName),
+					downloadVerifiedReleaseAsset(request.source, request.tag, builderAssetName),
 				],
-				{ concurrency: 2 },
+				{ concurrency: 3 },
 			);
-			if (hostAsset.commit !== guestAsset.commit || hostAsset.tag !== guestAsset.tag) {
+			if (
+				hostAsset.commit !== guestAsset.commit ||
+				hostAsset.commit !== builderAsset.commit ||
+				hostAsset.tag !== guestAsset.tag ||
+				hostAsset.tag !== builderAsset.tag
+			) {
 				return yield* HostInstallError.make({
-					detail: "Host and Guest assets did not resolve to the same tag commit",
+					detail: "Host, Guest, and image-builder assets did not resolve to the same tag commit",
 				});
 			}
 			yield* Effect.all(
@@ -173,7 +181,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const fs = yield* FileSystem.FileSystem;
 			const manifestPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-install-" });
 			const manifest = {
-				schemaVersion: 2,
+				schemaVersion: 3,
 				tag: hostAsset.tag,
 				commit: hostAsset.commit,
 				protocolVersion: request.protocolVersion,
@@ -192,11 +200,17 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					size: guestAsset.size,
 					digest: guestAsset.digest,
 				},
+				builder: {
+					fileName: builderAsset.assetName,
+					size: builderAsset.size,
+					digest: builderAsset.digest,
+				},
 			};
 			yield* fs.writeFileString(manifestPath, `${JSON.stringify(manifest)}\n`);
 			const knownRemoteNames = [
 				hostAsset.assetName,
 				guestAsset.assetName,
+				builderAsset.assetName,
 				hostConfig.fileName,
 				"install-manifest.json",
 			];
@@ -228,6 +242,13 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					"stage-guest-asset",
 					guestAsset.path,
 					guestAsset.assetName,
+				);
+				yield* scp(
+					executor,
+					request.host,
+					"stage-image-builder-asset",
+					builderAsset.path,
+					builderAsset.assetName,
 				);
 				yield* scp(
 					executor,
