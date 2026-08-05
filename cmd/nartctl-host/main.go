@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/hostsession"
@@ -23,6 +24,8 @@ var (
 	commit    = "unknown"
 	buildTime = "unknown"
 )
+
+const maxReadinessLogDetailBytes = 4 * 1024
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -89,6 +92,7 @@ func runServe(arguments []string) error {
 	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	inventory := host.NewInspector().Inspect(inspectionCtx, config, currentBuild())
 	inspectionCancel()
+	logStartupReadiness(slog.Default(), inventory)
 	bootID, err := host.LoadBootID(host.DefaultBootIDPath)
 	if err != nil {
 		return err
@@ -113,6 +117,45 @@ func runServe(arguments []string) error {
 		Logger: slog.Default(),
 	}
 	return runServices(ctx, cancel, statusService, sessionRunner)
+}
+
+func logStartupReadiness(logger *slog.Logger, inventory host.Inventory) {
+	logger.Info("Host startup readiness inspected", "ready", inventory.Ready)
+	for _, check := range inventory.Doctor().Checks {
+		logStartupReadinessCheck(logger, check)
+	}
+}
+
+func logStartupReadinessCheck(logger *slog.Logger, check host.DoctorCheck) {
+	level := slog.LevelInfo
+	if check.Required && check.Readiness != host.ReadinessReady {
+		level = slog.LevelWarn
+	}
+	logger.Log(
+		context.Background(),
+		level,
+		"Host startup readiness check",
+		"name",
+		check.Name,
+		"readiness",
+		check.Readiness,
+		"required",
+		check.Required,
+		"detail",
+		boundedReadinessLogDetail(check.Detail),
+	)
+}
+
+func boundedReadinessLogDetail(detail string) string {
+	if len(detail) <= maxReadinessLogDetailBytes {
+		return detail
+	}
+	const suffix = " [truncated]"
+	prefixBytes := maxReadinessLogDetailBytes - len(suffix)
+	for prefixBytes > 0 && !utf8.ValidString(detail[:prefixBytes]) {
+		prefixBytes--
+	}
+	return detail[:prefixBytes] + suffix
 }
 
 type serviceResult struct {

@@ -37,4 +37,13 @@ const main = Effect.fn("Installer.main")(function* () {
 
 const installerLayer = Layer.merge(NodeFileSystem.layer, NodeHttpClient.layerUndici);
 
-main().pipe(Effect.provide(installerLayer), NodeRuntime.runMain);
+const reportInstallerError = <E>(error: E) =>
+	Effect.sync(() => {
+		process.stderr.write(`${JSON.stringify(error)}\n`);
+	});
+
+main().pipe(
+	Effect.provide(installerLayer),
+	Effect.tapError(reportInstallerError),
+	NodeRuntime.runMain,
+);

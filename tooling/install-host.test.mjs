@@ -15,6 +15,9 @@ describe("Host installer entrypoint", () => {
 
 		expect(result.status).toBe(1);
 		expect(output).toContain("HostInstallError");
+		expect(output).toContain(
+			'{"_tag":"HostInstallError","detail":"usage: mise run install:host -- tower vX.Y.Z"}',
+		);
 		expect(output).not.toContain("ERR_MODULE_NOT_FOUND");
 	});
 });

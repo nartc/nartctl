@@ -492,6 +492,11 @@ per-VM ceilings, aggregate vCPU/memory/disk ceilings, VM and image-builder slot
 limits, storage watermarks, exact runner dependency paths/versions, and one
 pinned Git SSH identity. Invalid configuration prevents service startup; a
 dependency or owner-unlock condition is reported without mutating Host state.
+At service startup the Host writes one bounded structured log record for every
+readiness check. Required unavailable checks use warning severity; optional
+owner-unlock state remains informational. This preserves the exact failed check
+in the system journal even when a transactional upgrade removes its candidate
+release and restores the prior Host.
 
 The Host capacity ledger owns atomic reservations for VM slots, the image-builder
 subset, vCPUs, memory MiB, and disk GiB. Every requested dimension must be
