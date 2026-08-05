@@ -32,6 +32,16 @@ overrides:
 importers:
 
   .:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.0.0-beta.102(effect@4.0.0-beta.102)(ioredis@5.11.1)
+      '@nartctl/installer':
+        specifier: workspace:*
+        version: link:packages/installer
+      effect:
+        specifier: 'catalog:'
+        version: 4.0.0-beta.102
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.5.0

@@ -678,6 +678,44 @@ still failed with `a password is required`. Both commands exited `1` for these
 different expected reasons, proving that the `NOPASSWD` grant is limited to the
 fixed helper rather than the administrator account generally.
 
+### First production Host release
+
+Before the first release activation, copy the reviewed
+`deploy/hosts/tower/host.yaml` from M5 and verify its SHA-256 is
+`2f074f609d21826c49b89af0d93818f09f077bcc89681286616d179c722ccdee`.
+Install it as `/etc/nartctl/host.yaml` with owner `root`, group `nartctl`, mode
+`0640`, and the canonical `etc_t` SELinux type. The `nartctl` service identity
+must be able to read it.
+
+The first immutable install used `mise run install:host -- tower v0.2.1` from
+M5. The installer selected commit
+`30e41eac07c287bc43b14e0a03be59fe5d034cdb`, reported no previous release or
+warnings, activated PID `31167`, and completed a ready protocol-v1 handshake.
+The installer emptied `/var/tmp/nartctl-installer/incoming` after activation.
+
+After the first release exists, create the one-time stable diagnostic link and
+normalize its SELinux label:
+
+```sh
+sudo ln -s \
+    /opt/nartctl/current/nartctl-host \
+    /usr/local/bin/nartctl-host
+
+sudo restorecon -Fv /usr/local/bin/nartctl-host
+```
+
+The resulting link is root-owned, has the `bin_t` type, and remains unchanged
+when future installs atomically switch `/opt/nartctl/current`. Enable
+`nartctl-host.service` only after the verified release and production
+configuration are present. Tower's first activation finished with the unit
+loaded, active, and enabled.
+
+Production `inventory --json` then reported core `ready: true` with the approved
+3-VM capacity policy, normal storage pressure, KVM read/write access, and
+Firecracker/Jailer `1.15.1`. Production `doctor --json` exited `1` only because
+the non-required Git SSH identity remained in its approved
+`needs-owner-unlock` state; every required check was ready.
+
 ### Phase 1 Host readiness candidate
 
 Before release or activation, stage the candidate Host binary and public Host

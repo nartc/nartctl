@@ -1078,6 +1078,12 @@ Host and Guest releases are installed as one atomic unit:
 /usr/local/bin/nartctl-host -> /opt/nartctl/current/nartctl-host
 ```
 
+The stable diagnostic link is a one-time deliberate machine-setup path. Create
+it as a root-owned absolute symlink and normalize its SELinux label with
+`restorecon`; subsequent installs switch only `/opt/nartctl/current`, so the
+stable link does not change and the bounded installer helper does not need
+permission to rewrite `/usr/local/bin`.
+
 `nartctl-host.service` executes `/opt/nartctl/current/nartctl-host serve
 --config /etc/nartctl/host.yaml` as the `nartctl` account. The unit creates
 `/run/nartctl`, and the service listens on `/run/nartctl/host.sock`. After an

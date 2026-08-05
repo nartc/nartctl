@@ -72,7 +72,7 @@ run = "node tooling/release/verify.mjs"
 
 [tasks."install:host"]
 description = "Install one exact immutable nartctl release on a configured Host"
-run = "pnpm exec tsx tooling/install-host.ts"
+run = "pnpm run install:host"
 
 [tasks.audit]
 run = ["pnpm audit --audit-level high", "govulncheck ./..."]
