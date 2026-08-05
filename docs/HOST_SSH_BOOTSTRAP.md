@@ -914,26 +914,30 @@ approved `needs-owner-unlock` state. Release retention contained the active
 
 #### Phase 1 Controller-driven base-image drill
 
-The first end-to-end base-image reconciliation requires release `v0.4.0`
+The first end-to-end base-image reconciliation requires release `v0.4.1`
 because the Controller, CLI, Host desired-state loop, and installed Host/Guest
-pair must all carry the same new protocol-v2 contract. Install both M5 and Tower from that
-exact immutable release before registering the reviewed Environment. Do not run
-the source-tree CLI against an older installed Controller or request an older
-Guest version from the upgraded Host.
+pair must all carry the same new protocol-v2 contract. `v0.4.0` introduced that
+protocol but its Controller archive predated the strict M5 installer and did not
+contain embedded release identity, so the installer intentionally rejects it
+rather than accepting a legacy exception. Install both M5 and Tower from the
+exact immutable `v0.4.1` release before registering the reviewed Environment.
+Do not run the source-tree CLI against an older installed Controller or request
+an older Guest version from the upgraded Host.
 
 The reviewed input is
-`deploy/environments/debian-13-slim-v0.4.0.json`. It pins Debian's AMD64 OCI
+`deploy/environments/debian-13-slim-v0.4.1.json`. It is revision 2 of the stable
+`debian-13-slim` Environment, pins Debian's AMD64 OCI
 source by digest, selects `linux-amd64-firecracker-v1`, carries stable random
-Environment/revision IDs, and requests the exact `v0.4.0` Guest. It contains no
+Environment/revision IDs, and requests the exact `v0.4.1` Guest. It contains no
 secret and no preparation commands. From M5, with the installed Controller
 running and Tower enrolled and connected:
 
 ```sh
 nartctl environment register \
-  /absolute/path/to/nartctl/deploy/environments/debian-13-slim-v0.4.0.json
+  /absolute/path/to/nartctl/deploy/environments/debian-13-slim-v0.4.1.json
 
 nartctl image build \
-  --environment-revision-id 460f428e-d2e5-433f-83e2-799d450edf10 \
+  --environment-revision-id db54f4a5-a18c-479f-bdbf-f2814ce1b3e0 \
   --host tower \
   --disk-gib 4 \
   --vcpus 2 \

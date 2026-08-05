@@ -64,6 +64,10 @@ export class HostInstallError extends Schema.TaggedErrorClass<HostInstallError>(
 	},
 ) {}
 
+export class M5InstallError extends Schema.TaggedErrorClass<M5InstallError>()("M5InstallError", {
+	detail: Schema.String,
+}) {}
+
 export type ReleaseInstallerError =
 	| ReleaseHttpError
 	| ReleaseMetadataError
@@ -72,4 +76,5 @@ export type ReleaseInstallerError =
 	| AssetVerificationError
 	| BinaryMetadataError
 	| RemoteCommandError
-	| HostInstallError;
+	| HostInstallError
+	| M5InstallError;

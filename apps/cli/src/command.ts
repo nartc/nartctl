@@ -46,14 +46,15 @@ export type CliCommand =
 			readonly buildId: typeof BaseImageBuildId.Type;
 	  };
 
-const parseControllerUrl = (value: string | undefined) =>
+const parseControllerUrl = (value: string | undefined, defaultControllerUrl: URL) =>
 	Effect.try({
-		try: () => new URL(value ?? "http://127.0.0.1:7337/"),
+		try: () => (value === undefined ? defaultControllerUrl : new URL(value)),
 		catch: () => CliUsageError.make({ detail: "Controller URL is invalid" }),
 	});
 
 const parseEnrollArguments = Effect.fn("Cli.parseEnrollArguments")(function* (
 	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
 ) {
 	const values = new Map<string, string>();
 	for (let index = 2; index < arguments_.length; index += 2) {
@@ -88,13 +89,17 @@ const parseEnrollArguments = Effect.fn("Cli.parseEnrollArguments")(function* (
 		},
 		{ onExcessProperty: "error" },
 	).pipe(Effect.mapError((error) => CliUsageError.make({ detail: error.message })));
-	const controllerUrl = yield* parseControllerUrl(values.get("--controller"));
+	const controllerUrl = yield* parseControllerUrl(
+		values.get("--controller"),
+		defaultControllerUrl,
+	);
 	const command: CliCommand = { _tag: "EnrollHost", controllerUrl, input };
 	return command;
 });
 
 const parseUnenrollArguments = Effect.fn("Cli.parseUnenrollArguments")(function* (
 	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
 ) {
 	const name = arguments_[2];
 	if (
@@ -109,13 +114,13 @@ const parseUnenrollArguments = Effect.fn("Cli.parseUnenrollArguments")(function*
 		{ name },
 		{ onExcessProperty: "error" },
 	).pipe(Effect.mapError((error) => CliUsageError.make({ detail: error.message })));
-	const controllerUrl = yield* parseControllerUrl(arguments_[4]);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
 	const command: CliCommand = { _tag: "UnenrollHost", controllerUrl, input };
 	return command;
 });
 
 const parseEnvironmentRegisterArguments = Effect.fn("Cli.parseEnvironmentRegisterArguments")(
-	function* (arguments_: ReadonlyArray<string>) {
+	function* (arguments_: ReadonlyArray<string>, defaultControllerUrl: URL) {
 		const filePath = arguments_[2];
 		if (
 			filePath === undefined ||
@@ -125,7 +130,7 @@ const parseEnvironmentRegisterArguments = Effect.fn("Cli.parseEnvironmentRegiste
 		) {
 			return yield* CliUsageError.make({ detail: usage });
 		}
-		const controllerUrl = yield* parseControllerUrl(arguments_[4]);
+		const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
 		const command: CliCommand = {
 			_tag: "RegisterEnvironmentRevision",
 			controllerUrl,
@@ -137,6 +142,7 @@ const parseEnvironmentRegisterArguments = Effect.fn("Cli.parseEnvironmentRegiste
 
 const parseBaseImageBuildArguments = Effect.fn("Cli.parseBaseImageBuildArguments")(function* (
 	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
 ) {
 	const values = new Map<string, string>();
 	for (let index = 2; index < arguments_.length; index += 2) {
@@ -173,13 +179,17 @@ const parseBaseImageBuildArguments = Effect.fn("Cli.parseBaseImageBuildArguments
 		},
 		{ onExcessProperty: "error" },
 	).pipe(Effect.mapError((error) => CliUsageError.make({ detail: error.message })));
-	const controllerUrl = yield* parseControllerUrl(values.get("--controller"));
+	const controllerUrl = yield* parseControllerUrl(
+		values.get("--controller"),
+		defaultControllerUrl,
+	);
 	const command: CliCommand = { _tag: "StartBaseImageBuild", controllerUrl, input };
 	return command;
 });
 
 const parseBaseImageGetArguments = Effect.fn("Cli.parseBaseImageGetArguments")(function* (
 	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
 ) {
 	const rawBuildId = arguments_[2];
 	if (
@@ -193,31 +203,32 @@ const parseBaseImageGetArguments = Effect.fn("Cli.parseBaseImageGetArguments")(f
 	const buildId = yield* Schema.decodeUnknownEffect(BaseImageBuildId)(rawBuildId).pipe(
 		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
 	);
-	const controllerUrl = yield* parseControllerUrl(arguments_[4]);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
 	const command: CliCommand = { _tag: "GetBaseImageBuild", controllerUrl, buildId };
 	return command;
 });
 
 export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL = new URL("http://127.0.0.1:7337/"),
 ) {
 	if (arguments_[0] !== "host") {
 		if (arguments_[0] === "environment" && arguments_[1] === "register") {
-			return yield* parseEnvironmentRegisterArguments(arguments_);
+			return yield* parseEnvironmentRegisterArguments(arguments_, defaultControllerUrl);
 		}
 		if (arguments_[0] === "image" && arguments_[1] === "build") {
-			return yield* parseBaseImageBuildArguments(arguments_);
+			return yield* parseBaseImageBuildArguments(arguments_, defaultControllerUrl);
 		}
 		if (arguments_[0] === "image" && arguments_[1] === "get") {
-			return yield* parseBaseImageGetArguments(arguments_);
+			return yield* parseBaseImageGetArguments(arguments_, defaultControllerUrl);
 		}
 		return yield* CliUsageError.make({ detail: usage });
 	}
 	if (arguments_[1] === "enroll") {
-		return yield* parseEnrollArguments(arguments_);
+		return yield* parseEnrollArguments(arguments_, defaultControllerUrl);
 	}
 	if (arguments_[1] === "unenroll") {
-		return yield* parseUnenrollArguments(arguments_);
+		return yield* parseUnenrollArguments(arguments_, defaultControllerUrl);
 	}
 	return yield* CliUsageError.make({ detail: usage });
 });

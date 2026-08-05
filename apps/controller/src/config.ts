@@ -1,28 +1,9 @@
 import { isAbsolute } from "node:path";
 
-import { NonEmptyString, PositiveInteger } from "@nartctl/domain";
+import { ControllerConfig, NonEmptyString } from "@nartctl/domain";
 import { Effect, FileSystem, Schema } from "effect";
 
-const Port = PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(65_535)));
-
-export class ControllerConfig extends Schema.Class<ControllerConfig>("ControllerConfig")({
-	schemaVersion: Schema.Literal(1),
-	dataDirectory: NonEmptyString,
-	controllerNodeId: NonEmptyString,
-	agentVersion: NonEmptyString,
-	userApi: Schema.Struct({
-		bindAddress: Schema.Literal("127.0.0.1"),
-		port: Port,
-	}),
-	hostSession: Schema.Struct({
-		bindAddress: NonEmptyString,
-		port: Port,
-	}),
-	tailscaleLocalApi: Schema.Struct({
-		sharedDirectory: NonEmptyString,
-		capabilityVersion: PositiveInteger,
-	}),
-}) {}
+export { ControllerConfig } from "@nartctl/domain";
 
 export class ControllerConfigError extends Schema.TaggedErrorClass<ControllerConfigError>()(
 	"ControllerConfigError",
@@ -32,10 +13,6 @@ export class ControllerConfigError extends Schema.TaggedErrorClass<ControllerCon
 	},
 ) {}
 
-const decodeControllerConfig = Schema.decodeUnknownEffect(ControllerConfig, {
-	onExcessProperty: "error",
-});
-
 export const loadControllerConfig = Effect.fn("Controller.loadConfig")(function* (path: string) {
 	return yield* Effect.gen(function* () {
 		const fileSystem = yield* FileSystem.FileSystem;
@@ -44,7 +21,9 @@ export const loadControllerConfig = Effect.fn("Controller.loadConfig")(function*
 			try: (): unknown => JSON.parse(contents),
 			catch: (cause) => cause,
 		});
-		const config = yield* decodeControllerConfig(input);
+		const config = yield* Schema.decodeUnknownEffect(ControllerConfig)(input, {
+			onExcessProperty: "error",
+		});
 		if (!isAbsolute(config.dataDirectory)) {
 			return yield* Effect.fail(new Error("Controller dataDirectory must be absolute"));
 		}

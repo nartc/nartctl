@@ -84,6 +84,7 @@ const runLockedChild = Effect.fn("Controller.runLockedChild")(function* (
 });
 
 const decodeIncarnationId = Schema.decodeUnknownEffect(IncarnationId);
+const decodeAgentVersion = Schema.decodeUnknownEffect(NonEmptyString);
 
 const main = Effect.fn("Controller.main")(function* () {
 	const configPath =
@@ -101,10 +102,13 @@ const main = Effect.fn("Controller.main")(function* () {
 	}
 
 	const incarnationId = yield* decodeIncarnationId(randomUUID());
+	const agentVersion = yield* decodeAgentVersion(
+		process.env.NARTCTL_AGENT_VERSION ?? config.agentVersion,
+	);
 	const controller = ControllerSessionIdentity.make({
 		stableNodeId: config.controllerNodeId,
 		incarnationId,
-		agentVersion: config.agentVersion,
+		agentVersion,
 	});
 	yield* Effect.logInfo("starting nartctl Controller", {
 		incarnationId,

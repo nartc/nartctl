@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
@@ -54,8 +54,35 @@ cpSync(resolve(repositoryRoot, "dist/dashboard"), resolve(stagingRoot, "dashboar
 	recursive: true,
 });
 
+const commit = capture("git", ["rev-parse", "HEAD"]);
+writeFileSync(
+	resolve(stagingRoot, "nartctl-release.json"),
+	`${JSON.stringify(
+		{
+			schemaVersion: 1,
+			name: "nartctl-controller",
+			version: tag,
+			commit,
+			os: "darwin",
+			arch: "arm64",
+		},
+		null,
+		"\t",
+	)}\n`,
+	{ mode: 0o600 },
+);
+
 const controllerArchive = resolve(releaseRoot, `nartctl-controller_${tag}_darwin_arm64.tar.gz`);
-run("tar", ["-czf", controllerArchive, "-C", stagingRoot, "controller", "cli", "dashboard"]);
+run("tar", [
+	"-czf",
+	controllerArchive,
+	"-C",
+	stagingRoot,
+	"controller",
+	"cli",
+	"dashboard",
+	"nartctl-release.json",
+]);
 
 for (const asset of [
 	[`nartctl-host_${tag}_darwin_arm64`, "nartctl-host-darwin-arm64"],

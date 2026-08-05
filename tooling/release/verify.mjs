@@ -91,6 +91,20 @@ const readArchiveEntry = (archivePath, entry) => {
 	return result.stdout;
 };
 
+const controllerArchive = resolve(releaseRoot, `nartctl-controller_${tag}_darwin_arm64.tar.gz`);
+const controllerMetadata = JSON.parse(readArchiveEntry(controllerArchive, "nartctl-release.json"));
+const expectedControllerMetadata = {
+	schemaVersion: 1,
+	name: "nartctl-controller",
+	version: tag,
+	commit,
+	os: "darwin",
+	arch: "arm64",
+};
+if (JSON.stringify(controllerMetadata) !== JSON.stringify(expectedControllerMetadata)) {
+	throw new Error("Controller release metadata mismatch");
+}
+
 for (const asset of imageBuilderAssets) {
 	const archivePath = resolve(releaseRoot, asset.name);
 	const archiveManifest = JSON.parse(readArchiveEntry(archivePath, "manifest.json"));

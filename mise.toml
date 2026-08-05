@@ -78,5 +78,9 @@ run = "node tooling/release/verify.mjs"
 description = "Install one exact immutable nartctl release on a configured Host"
 run = "pnpm run install:host"
 
+[tasks."install:m5"]
+description = "Install one exact immutable Controller, CLI, and dashboard release on M5"
+run = "pnpm run install:m5"
+
 [tasks.audit]
 run = ["pnpm audit --audit-level high", "govulncheck ./..."]

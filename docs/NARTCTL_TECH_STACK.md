@@ -1382,7 +1382,9 @@ nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
 ```
 
 The Controller archive contains the Node production deployment, migrations,
-CLI, dashboard, and runtime-config example. The M5 installer downloads the
+CLI, dashboard, runtime-config example, and a closed `nartctl-release.json`
+identity containing the exact tag, commit, OS, and architecture. The M5
+installer downloads the
 native Host binary, the Linux Guest binary matching each selected Host, and the
 native Linux image-builder archive matching that Host's Docker engine, then
 stages them over SSH. Asset names and embedded
@@ -1452,18 +1454,23 @@ Controller archive like every other release asset, and installs it under:
     controller/
     cli/
     dashboard/
+    nartctl-release.json
     install-manifest.json
   current -> releases/vX.Y.Z
 ~/.local/bin/nartctl
+~/.local/bin/nartctl-controller
 ~/.config/nartctl/config.json
+~/.config/nartctl/controller.json
 ```
 
 The installer resolves the repository's exact mise-managed Node 24 executable
-and writes its absolute path plus the versioned CLI entry file into the launcher.
-The launcher does not use `/usr/bin/env node`, pnpm global linking, the nartctl
-source checkout, or the caller's active mise configuration. This makes
-`nartctl` behave identically from the nartctl repository, the Ocean root, and any
-Ocean worktree. The installer checks that `~/.local/bin` is visible to the shell
+and writes its absolute path plus the versioned CLI and Controller entry files
+into stable launchers. The launchers do not use `/usr/bin/env node`, pnpm global
+linking, the nartctl source checkout, or the caller's active mise configuration.
+The Controller launcher selects the installed reviewed Controller configuration
+and exports the active release tag as its session version. This makes `nartctl`
+behave identically from the nartctl repository, the Ocean root, and any Ocean
+worktree. The installer checks that `~/.local/bin` is visible to the shell
 environment which launches Pi and reports an actionable setup error if it is not.
 
 This deliberately couples the installed Controller and CLI to that exact
@@ -1475,16 +1482,27 @@ to restore the nartctl checkout if needed, run `mise install`, and rerun
 ambient Node, and the release does not copy a second Node runtime into each
 versioned directory.
 
-The config file is non-secret and Effect-Schema decoded. Its baseline fields are
-the loopback Controller base URL plus optional default Template and Host
-preferences. An environment variable may select an alternate config file for an
-isolated test or development Controller, but individual authentication values
-are not configuration fields.
+Both config files are non-secret and Effect-Schema decoded. The CLI config's
+baseline fields are the loopback Controller base URL plus optional default
+Template and Host preferences; `NARTCTL_CONFIG` may select an alternate CLI
+config for an isolated test or development Controller. The installer separately
+validates the reviewed repository M5 Controller config, requires a regular source
+file that is not group- or world-writable, and atomically copies it to the
+owner-only installed path. Individual authentication values are not
+configuration fields.
 
 Installation writes a new release directory, smoke-tests `nartctl --version`,
-and atomically switches `current`. Service installation/activation remains a
-separate explicit operator step. Rollback switches `current` to the retained
-previous release and restarts the Controller; Pi needs no reconfiguration.
+writes both stable launchers and the reviewed Controller config, and atomically
+switches `current`. Service installation/activation remains a separate explicit
+operator step. Rollback switches `current` to the retained previous release and
+restarts the Controller; Pi needs no reconfiguration.
+
+The installer rejects archives without the exact embedded identity, unexpected
+top-level entries, special filesystem nodes, links that resolve outside the
+candidate release, a mismatched existing release directory, a non-Node-24
+runtime, or a missing `~/.local/bin` PATH entry. It preserves a valid existing
+non-secret CLI configuration, writes new files through same-directory atomic
+renames, and never activates the Controller process itself.
 
 The default Controller static mount serves a generated `nartctl-config.json`
 whose Controller URL is relative. A separate static deployment copies only
@@ -1495,9 +1513,9 @@ contain that exact dashboard origin in its allowlist before the split deployment
 is usable.
 
 The M5 Controller and CLI may use the Node runtime installed by mise. launchd
-configuration must call an absolute generated wrapper or `mise exec` with an
-explicit repository/config path; it must not depend on an interactive shell's
-PATH. Production installation and service activation are explicit operator
+configuration must call the absolute generated `~/.local/bin/nartctl-controller`
+launcher; it must not depend on an interactive shell's PATH or the source
+checkout. Production installation and service activation are explicit operator
 tasks and are not side effects of `mise install`.
 
 ## 12. Explicit non-choices

@@ -811,7 +811,8 @@ nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
 ```
 
 The Controller archive contains its Node production payload, migrations, CLI,
-and dashboard assets; it deliberately relies on the pinned mise-managed Node
+dashboard assets, and a closed embedded identity with its exact tag, commit,
+OS, and architecture; it deliberately relies on the pinned mise-managed Node
 runtime installed on M5 rather than bundling a second Node distribution. Each
 physical execution Host installs the Host binary for its own OS/architecture,
 the Linux Guest binary matching its VMs, and the native Linux image-builder
@@ -868,16 +869,23 @@ The verified M5 release installer creates a versioned user-local installation:
     controller/
     cli/
     dashboard/
+    nartctl-release.json
+    install-manifest.json
 ~/.local/share/nartctl/current -> releases/vX.Y.Z
 ~/.local/bin/nartctl
+~/.local/bin/nartctl-controller
 ~/.config/nartctl/config.json
+~/.config/nartctl/controller.json
 ```
 
-`~/.local/bin/nartctl` is a generated launcher for the CLI in `current`. It uses
-the exact mise-managed Node 24 executable recorded during installation, so its
-behavior does not depend on the caller's working directory, an activated nartctl
-shell, or the Node/pnpm versions selected by Ocean. Updating `current` is atomic;
-an invocation already in progress continues using the release it started with.
+`~/.local/bin/nartctl` and `~/.local/bin/nartctl-controller` are generated
+launchers for the CLI and Controller in `current`. They use the exact
+mise-managed Node 24 executable recorded during installation, so their behavior
+does not depend on the caller's working directory, an activated nartctl shell,
+or the Node/pnpm versions selected by Ocean. The Controller launcher selects the
+installed reviewed Controller configuration and reports the exact active release
+tag to Host sessions. Updating `current` is atomic; an invocation already in
+progress continues using the release it started with.
 
 This is an intentional dependency on M5's manually maintained nartctl toolchain.
 Deleting only the source checkout does not remove an already installed mise
@@ -894,6 +902,12 @@ may name a default Template and Host. The launcher adds no cookie, API key, or
 Authorization header. A Pi process running as the owner on M5 is a trusted local
 CLI client under Section 23 and calls the same typed Controller API as a human
 invocation.
+
+The installer validates the reviewed repository Controller configuration before
+copying it to `~/.config/nartctl/controller.json` with owner-only permissions.
+Neither installed launcher reads files from the nartctl source checkout. Starting,
+stopping, or registering the Controller as a login service remains an explicit
+operator action and is not performed by installation.
 
 From any Ocean checkout or worktree, Pi and other shell-capable agents use the
 normal command on `PATH`; they do not add nartctl to Ocean's package manifest or

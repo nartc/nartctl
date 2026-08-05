@@ -3,6 +3,16 @@ import { Effect } from "effect";
 
 import { parseCliArguments } from "../src/command.js";
 
+it.effect("uses the configured Controller URL when no override is present", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments(
+			["host", "unenroll", "tower"],
+			new URL("http://127.0.0.1:7444/"),
+		);
+		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7444/");
+	}),
+);
+
 it.effect("parses the reviewed Host enrollment command", () =>
 	Effect.gen(function* () {
 		const command = yield* parseCliArguments([

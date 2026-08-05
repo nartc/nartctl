@@ -8,6 +8,7 @@ import {
 import { Console, Effect, FileSystem, Schema } from "effect";
 
 import { CliUsageError, parseCliArguments } from "./command.js";
+import { loadCliConfig } from "./config.js";
 
 const loadEnvironmentRevision = Effect.fn("Cli.loadEnvironmentRevision")(function* (path: string) {
 	const fileSystem = yield* FileSystem.FileSystem;
@@ -33,7 +34,8 @@ const loadEnvironmentRevision = Effect.fn("Cli.loadEnvironmentRevision")(functio
 });
 
 const main = Effect.fn("Cli.main")(function* () {
-	const command = yield* parseCliArguments(process.argv.slice(2));
+	const config = yield* loadCliConfig(process.env.NARTCTL_CONFIG);
+	const command = yield* parseCliArguments(process.argv.slice(2), config.controllerBaseUrl);
 	const client = makeControllerClient(command.controllerUrl);
 	if (command._tag === "EnrollHost") {
 		return yield* Console.log(JSON.stringify(yield* client.enrollHost(command.input)));
