@@ -90,8 +90,9 @@ Prefer the smallest design that works reliably for this owner:
 
 Nartctl turns Chau's `m2` and `tower` into execution machines for autonomous
 coding work. Chau plans work on an M5 Mac, dispatches WorkOrders to either Host,
-and receives a patch, branch, artifacts, logs, terminal access, and private
-preview URLs from an isolated Linux VM.
+and receives tool output, artifacts, logs, terminal access, and private preview
+URLs from an isolated Linux VM. Repository review and publication remain the
+responsibility of Chau's existing coding tools.
 
 This is a personal tool:
 
@@ -111,7 +112,7 @@ M5 context, plan, ticket, or quick instruction
     -> Ocean Template and runtime inputs
     -> isolated Linux VM
     -> autonomous agent harness
-    -> patch/branch, artifacts, logs, previews, and terminal
+    -> tool results, artifacts, logs, previews, and terminal
 ```
 
 The architecture reuses the strongest ideas proven by Altan's reference project:
@@ -232,13 +233,15 @@ These are settled unless implementation evidence forces a change:
     own capability-authenticated origin with unsafe browser-affecting terminal
     controls disabled.
 27. Immutable GitHub Releases distribute nartctl-owned Controller, CLI, Host,
-    and Guest build outputs. An owner-run M5 installer selects an exact tag and
-    platform asset through GitHub's REST API, requires immutable release
-    metadata, verifies the API-published SHA-256 asset digest, then installs
-    locally or stages Host/Guest binaries over the existing SSH administration
+    Guest, and platform-specific image-builder outputs. An owner-run M5
+    installer selects an exact tag and platform asset through GitHub's REST API,
+    requires immutable release metadata, verifies the API-published SHA-256
+    asset digest, then installs locally or stages Host/Guest binaries and the
+    matching OCI image-builder archive over the existing SSH administration
     path with atomic replacement and rollback. No machine installs GitHub CLI,
-    and Hosts never self-install a mutable `latest` asset. VM images remain
-    Host-local and are never uploaded as nartctl releases.
+    and Hosts never self-install a mutable `latest` asset. The image-builder is
+    trusted nartctl tooling; bootable base images, prepared images, and writable
+    Sandbox disks remain Host-local and are never uploaded as nartctl releases.
 28. M5 installs one versioned `nartctl` CLI entrypoint in the owner's normal
     executable path. Local agents such as Pi invoke that command from an Ocean
     checkout and communicate with the loopback Controller without importing the
@@ -274,6 +277,32 @@ These are settled unless implementation evidence forces a change:
     all repository authority granted to the Host key while its relay exists.
     Disposable Prepare builders use an ephemeral relay backed by the same
     selected Host identity and never publish the key or socket into the image.
+33. Docker is the shared, architecture-native base-disk construction boundary,
+    not the VM runner or workload boundary. Tower uses a rootless Docker engine
+    and m2 uses Docker Desktop. A Host loads the exact nartctl image-builder OCI
+    asset from the installed release, materializes the Environment's exact
+    platform OCI digest, and runs the builder without networking to inject the
+    matching Guest and create, check, and manifest an ext4 disk. Tower builds
+    AMD64/Firecracker inputs and m2 builds ARM64/vfkit inputs; neither Host
+    performs cross-architecture conversion. Template Prepare and all project
+    scripts still execute inside disposable VMs rather than Docker or the
+    physical Host.
+34. V1 repository, toolchain, workload, and coding-harness processes run as root
+    inside their disposable Linux Guest. `/workspace` and the Sandbox disk are
+    fully writable, package installation and ordinary development tools require
+    no guest sudo ceremony, and damage remains bounded by the VM, resource,
+    network, credential, and retention contracts. Guest root conveys no
+    physical-Host privilege and receives no Docker Host socket.
+35. Nartctl is execution infrastructure, not a GitOps or GitHub-collaboration
+    client. It may materialize the exact submitted repository state as an
+    isolated Sandbox checkout, but it does not manage Chau's local worktrees,
+    commits, branches, pushes, pull requests, or reviews; define repository
+    publication policies; or hold a GitHub collaboration credential. Pi,
+    Plannotator, Polygraph, Git, GitHub's UI, and other owner-selected tools keep
+    those responsibilities. Nartctl gives those tools a writable disposable VM,
+    terminal/command transport, bounded Host SSH-agent relay, artifacts,
+    lifecycle, and private Controller Preview URL without interpreting or
+    taking ownership of their Git workflow.
 
 ## 3. Goals and non-goals
 
@@ -777,15 +806,19 @@ nartctl-host_vX.Y.Z_darwin_arm64
 nartctl-host_vX.Y.Z_linux_amd64
 nartctl-guest_vX.Y.Z_linux_arm64
 nartctl-guest_vX.Y.Z_linux_amd64
+nartctl-image-builder_vX.Y.Z_linux_arm64.oci.tar
+nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
 ```
 
 The Controller archive contains its Node production payload, migrations, CLI,
 and dashboard assets; it deliberately relies on the pinned mise-managed Node
 runtime installed on M5 rather than bundling a second Node distribution. Each
-physical execution Host installs the Host binary for its own OS/architecture and
-the Linux Guest binary matching its VMs. Release archives may add service-file
-templates and installation metadata, but they do not bundle Tailscale,
-1Password, Firecracker, vfkit, or other machine prerequisites.
+physical execution Host installs the Host binary for its own OS/architecture,
+the Linux Guest binary matching its VMs, and the native Linux image-builder
+archive matching Docker's engine architecture. Release archives may add
+service-file templates and installation metadata, but they do not bundle
+Docker, Tailscale, 1Password, Firecracker, vfkit, or other machine
+prerequisites.
 
 Repository release immutability is enabled. The release workflow publishes the
 complete asset matrix once from an exact tag by calling GitHub's REST API. It
@@ -796,17 +829,19 @@ workflow accepts a release source only when that exact `main` commit has a
 successful CI push run. The owner-run M5 installer queries the exact release by
 tag, requires `immutable: true`, selects an exact asset name, requires its
 `sha256:` digest and expected size, downloads it over HTTPS, and verifies both
-before staging. It then installs M5 assets locally or copies the exact Host and
-Guest assets plus the reviewed repository Host configuration to m2/tower over
-SSH. Remote installation verifies and fsyncs the candidate release and
-configuration, activates them as one bounded transaction, restarts the service,
-waits for a compatible handshake, and retains the previous binary and
-configuration for rollback. Download, verification, copy, configuration
-validation, restart, or handshake failure restores the prior running
-installation and configuration. There is no unattended “upgrade to latest”
-path in v1. A separate checksum manifest or custom provenance system is
-omitted; this personal installation trusts GitHub's HTTPS API,
-immutable-release flag, and asset digest.
+before staging. It then installs M5 assets locally or copies the exact Host,
+Guest, and matching image-builder assets plus the reviewed repository Host
+configuration to m2/tower over SSH. Remote installation verifies and fsyncs the
+candidate release and configuration, loads and verifies the trusted builder in
+the already configured Docker engine, activates them as one bounded
+transaction, restarts the service, waits for a compatible handshake, and
+retains the previous binary, configuration, and builder identity for rollback.
+Download, verification, copy, builder load, configuration validation, restart,
+or handshake failure restores the prior running installation, configuration,
+and builder identity. There is no unattended “upgrade to latest” path in v1. A
+separate checksum manifest or custom provenance system is omitted; this
+personal installation trusts GitHub's HTTPS API, immutable-release flag, and
+asset digest.
 
 Public repository assets require no credential. If the repository is private,
 only the M5 installer receives a fine-grained GitHub credential with read-only
@@ -818,10 +853,11 @@ grants no write, Actions, administration, organization, or account permissions.
 It is not used for SSH Git, release publishing, LLM calls, or access to other
 repositories. If nartctl is public, do not create this PAT at all.
 
-GitHub Releases carry only nartctl-owned application binaries and the M5
-application archive. Platform base images come from the upstream sources pinned
-by Environment revisions; prepared images, writable Sandbox disks, logs, and
-artifacts can contain private source or secrets and remain Host-local.
+GitHub Releases carry only nartctl-owned application binaries, the M5
+application archive, and the trusted image-builder OCI archives. Platform base
+images come from the upstream sources pinned by Environment revisions; bootable
+base disks, prepared images, writable Sandbox disks, logs, and artifacts can
+contain private source or secrets and remain Host-local.
 
 ### M5 CLI installation and local-agent use
 
@@ -937,7 +973,7 @@ onePassword:
   enabled: true
 gitSsh:
   mode: agent
-  agentSocket: /home/nartctower/.1password/agent.sock
+  agentSocket: /run/nartctl-owner-agent/tower-github.sock
   publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
   displayName: tower-github
 ```
@@ -953,15 +989,25 @@ availability, and whether an owner unlock is currently required—never private
 key bytes. Host labels are descriptive scheduling hints, not secret
 authorization.
 
-Tower's Phase 1 selection is the `agent` configuration shown above. It is an
-owner-present capability: after a reboot or 1Password lock, Git-dependent work
-reports `needs-ssh-unlock` until the owner logs into Tower, unlocks 1Password,
-and authorizes the pinned identity for the narrow Host relay. The service does
-not gain direct access to every identity in the desktop agent, relax the
-owner-only agent-socket permissions, or substitute HTTPS credentials. This
-availability choice is local to Tower; the provider boundary may later use a
-read-only GitHub App for unattended operation without changing WorkOrder or
-Template semantics.
+Tower's Phase 1 selection is the `agent` configuration shown above. A small
+owner-session bridge mode of the exact installed `nartctl-host` binary runs as
+`nartctower`, connects to the unchanged owner-only 1Password socket at
+`/home/nartctower/.1password/agent.sock`, selects only the configured public-key
+fingerprint, and exposes only that signer on the group-restricted stable socket
+configured for `nartctl-host`. The bridge contains no private-key bytes and does
+not proxy any other identity. This avoids giving the service account access to
+the owner's desktop session or weakening the 1Password socket permissions while
+allowing one owner authorization to serve sequential Sandboxes until 1Password
+locks or the bridge stops.
+
+The bridge remains an owner-present capability: after a reboot or 1Password
+lock, Git-dependent work reports `needs-ssh-unlock` until the owner logs into
+Tower, unlocks 1Password, and authorizes the bridge. Existing credentialless
+work may continue, and the condition never causes an HTTPS-token fallback. If
+this touch point later proves too inconvenient, the same Host identity boundary
+already supports an explicitly provisioned, service-readable dedicated
+`keyFile` on the encrypted Host; that is an owner setup choice rather than a
+different WorkOrder or Template model.
 
 ### Environment and Template configuration
 
@@ -1287,6 +1333,36 @@ files. A Template may explicitly declare a private local input such as Ocean's
 practice of copying that file into a worktree, except the transport is recorded,
 bounded, and delivered to an isolated VM.
 
+### Coding tools and Controller preview
+
+The Sandbox is the coding machine. Its agent may edit the complete writable
+checkout, install project dependencies, create local commits, run tests, start
+declared services, and use the Host-scoped Git SSH relay for clone, fetch, and
+any push explicitly performed by the owner's chosen tool. An Environment or
+Template may include Pi, Plannotator, Polygraph, GitHub CLI, or other development
+tools; nartctl neither wraps nor replaces their workflows.
+
+The Controller remains the owner-facing infrastructure surface. Its WorkOrder
+detail presents lifecycle, terminal access, escaped logs, declared test results
+and artifacts, and live private preview links. It does not offer commit, branch,
+push, pull-request, or review actions, maintain Git publication state, invent a
+branch convention, or store a GitHub collaboration token. Git and GitHub
+outcomes may appear in tool output or explicitly returned artifacts, but they
+are not Controller-owned state transitions.
+
+The Controller Preview URL always targets the retained Sandbox through its Host
+session. It is independent of whether an external tool later commits, pushes,
+opens a pull request, or submits a review. If M5 sleeps, accepted Host work may
+continue, while the Controller-served preview and dashboard return when M5 does.
+
+This keeps the one-owner workflow close to Chau's existing M5 practice: work in
+a dedicated checkout, use Pi, iterate through Plannotator review, commit when
+happy, then let Polygraph publish when a Polygraph session exists or use normal
+Git plus GitHub's UI otherwise. When these tools run in a Sandbox, they can use
+the selected Host's SSH identity while its relay is live. That identity conveys
+its full configured repository authority; nartctl isolates and scopes the relay
+but does not add a second publication approval layer on top of the tool.
+
 ## 10. Secret and credential model
 
 ### Trust decision
@@ -1556,9 +1632,12 @@ m2:
 
 Definitions:
 
-- **VM slot:** any live disposable image-builder VM or Sandbox VM process that is
-  booting, resuming, running, or parking;
-- **image-builder slot:** a VM slot currently running Template Prepare;
+- **VM slot:** the existing Host-ledger active-compute slot consumed by a Docker
+  base-disk build or by any live disposable Template-Prepare/Sandbox VM that is
+  booting, resuming, running, or parking; Docker consumes this conservative
+  capacity slot even though it does not launch a VMM;
+- **image-builder slot:** any active Docker base-disk construction or disposable
+  Template-Prepare VM;
 - **parked Sandbox:** consumes disk but no active CPU/RAM slot;
 - **Controller queued WorkOrder:** consumes no Host slot;
 - **Host-accepted queued WorkOrder:** consumes durable queue space but receives
@@ -1569,10 +1648,12 @@ Definitions:
   for one builder or Sandbox VM. Omitted values use the Host defaults before
   placement; an explicit value never bypasses a Host ceiling.
 
-`maxVMs` is the hard total across builder and Sandbox VMs. `maxImageBuilders` is
-a subset limit, not an extra allowance: `tower` may run three Sandboxes or two
-Sandboxes plus one builder, never four VMs. Host-side disk cloning or validation
-which launches no VM consumes no VM slot.
+`maxVMs` is the deliberately conservative hard total across active Docker base
+builds, Template-Prepare VMs, and Sandbox VMs despite its VM-oriented name.
+`maxImageBuilders` is a subset limit, not an extra allowance: `tower` may run
+three Sandboxes or two Sandboxes plus one builder, never four simultaneous
+active compute slots. Host-side disk cloning or validation which launches no
+Docker builder or VM consumes no VM slot.
 
 The aggregate vCPU, memory, and disk limits are independent hard ceilings across
 all active reservations. Per-VM limits reject an oversized request even when the
@@ -2387,7 +2468,7 @@ the retained evidence above continue unchanged.
 - terminal/Herdr/SSH attachment;
 - preview links;
 - on-demand **Verify previews** action and its latest result;
-- git status, patch/branch/commit results;
+- explicitly returned tool results and reports;
 - screenshots and videos embedded only from the isolated artifact origin, plus
   download links for reports and other artifacts;
 - follow-up, interrupt, cancel, park, continue, retry, retain, and destroy.
@@ -2579,6 +2660,18 @@ GuestHello
     Sandbox ID, Guest boot ID, protocolVersion, agentVersion,
     prepared-image revision, configured revision
 
+GuestCommandRequest
+    random request ID, Sandbox ID, nonempty argv, optional absolute working
+    directory, explicit environment overlay, timeout, output-byte bound
+
+GuestCommandOutput
+    request/Sandbox IDs, one-based sequence shared across stdout and stderr,
+    stream name, nonempty base64 bytes
+
+GuestCommandResult
+    request/Sandbox IDs, exit code, optional signal, timeout and truncation
+    outcomes
+
 HostEvent
     local sequence, Host boot ID, Controller incarnation ID, subject IDs, type,
     timestamp, reason, redacted data
@@ -2604,6 +2697,13 @@ fenced, and a superseded local harness is terminated on reconnect. Guest protoco
 compatibility is checked before project execution. These small rules handle
 Controller restart or restore, lost acknowledgements, reconnect, and power
 failure without introducing a distributed database.
+
+Guest command requests are Guest-scoped lifecycle messages, not an arbitrary
+physical-Host command API. A request permits at most 3,600 seconds and 16 MiB of
+combined stdout/stderr; each ordered output frame carries at most 64 KiB before
+base64 encoding. Missing fields, unknown fields, subject mismatches, sequence
+gaps, invalid environment entries, oversized frames, and noncanonical stream
+names fail closed.
 
 An SSH-agent stream is accepted only for the current Sandbox attempt/epoch or
 active Prepare attempt and the selected Host's configured identity. Recovery closes the old
@@ -2641,15 +2741,18 @@ Each phase ends with a real operator path and a recovery test.
 ### Phase 1 — real Firecracker vertical slice on tower
 
 - Use Altan's proven behavior as the reference.
-- From M5, install the exact Linux AMD64 Host and Guest assets from an immutable
-  GitHub Release through `mise run install:host -- tower <tag>`; prove corrupt,
-  mismatched, and mutable/latest inputs are rejected and the previous Host binary
-  remains rollback-capable.
+- From M5, install the exact Linux AMD64 Host, Guest, and image-builder assets
+  from an immutable GitHub Release through
+  `mise run install:host -- tower <tag>`; prove corrupt, mismatched, and
+  mutable/latest inputs are rejected and the previous Host binary, configuration,
+  and loaded builder identity remain rollback-capable.
 - Enroll tower and maintain an authenticated outbound session.
 - Bind enrollment to tower's Tailscale stable node/device ID and prove un-enrollment and
   stolen-node rejection.
-- Prepare/clone a simple image, boot Firecracker, handshake with Guest agent,
-  run a command, stream logs, cold boot the same disk, and destroy it.
+- Through Tower's qualified rootless Docker engine, materialize the pinned AMD64
+  OCI base with the installed networkless builder, prepare/clone the resulting
+  simple image, boot Firecracker, handshake with Guest agent, run a command,
+  stream logs, cold boot the same disk, and destroy it.
 - Delete the prepared source after cloning and prove the retained standalone
   Sandbox still boots before implementing prepared-image pruning.
 - Prove Host reboot detection, Controller restart/restore full resync, process
@@ -2658,11 +2761,12 @@ Each phase ends with a real operator path and a recovery test.
 ### Phase 2 — real vfkit vertical slice on m2
 
 - Implement the same PlatformRuntime and GuestTransport contracts with vfkit/VZ.
-- From M5, install the exact Darwin ARM64 Host and Linux ARM64 Guest assets
-  through `mise run install:host -- m2 <tag>`, using the same verified GitHub
-  Release and SSH-staging path as tower.
-- Boot ARM64 Linux, run the same Guest agent fixture, stream logs, cold boot the
-  disk, and destroy it.
+- From M5, install the exact Darwin ARM64 Host, Linux ARM64 Guest, and Linux
+  ARM64 image-builder assets through `mise run install:host -- m2 <tag>`, using
+  the same verified GitHub Release and SSH-staging path as tower.
+- Through m2's qualified Docker Desktop engine, build the pinned native ARM64
+  base disk, boot ARM64 Linux, run the same Guest agent fixture, stream logs,
+  cold boot the disk, and destroy it.
 - Use vfkit file-handle/Unix-socket networking plus the userspace policy boundary;
   prove allowed Internet/proxy traffic and denied Host/LAN/tailnet/peer traffic.
 - Measure resources and decide initial `maxVMs` from evidence.
@@ -2682,8 +2786,9 @@ Each phase ends with a real operator path and a recovery test.
 - Submit context from M5 through `nartctl`.
 - Durably accept on a Host before acknowledgement.
 - Launch Pi or the selected first harness inside the VM in its autonomous mode.
-- Return logs, patch/branch, and artifacts; push through the preserved SSH remote
-  when the selected result policy requests it.
+- Return logs, artifacts, terminal access, and previews while Pi, Plannotator,
+  Polygraph, Git, or another owner-selected tool owns any commit, push,
+  pull-request, or review operation through the preserved SSH remote.
 - Implement HarnessSession persistence, durable/idempotent follow-up, attach,
   per-epoch fencing termination, stale-after-recovery input handling, and
   recovery.
@@ -2773,8 +2878,9 @@ Each phase ends with a real operator path and a recovery test.
   matches the downloaded exact-tag asset;
 - a missing, corrupt, wrong-platform, wrong-tag, or mutable/latest asset is
   rejected before installation;
-- the Host-install path proves M5 stages the verified Host/Guest bytes over SSH
-  without installing GitHub CLI or a GitHub release credential on either Host;
+- the Host-install path proves M5 stages the verified Host, Guest, and matching
+  image-builder bytes over SSH without installing GitHub CLI or a GitHub release
+  credential on either Host;
 - failed service restart or protocol handshake restores the previous Host binary
   and reports the attempted version.
 
@@ -2904,8 +3010,9 @@ Each phase ends with a real operator path and a recovery test.
   resolves the same installed `nartctl` executable, submits exact tracked state
   through `--repo .`, excludes ignored/untracked files by default, and parses
   stdout without diagnostics contaminating the JSON result;
-- exact-version Host/Guest installation and upgrade from immutable GitHub
-  Releases, including failed-verification no-op behavior and explicit rollback;
+- exact-version Host/Guest/image-builder installation and upgrade from immutable
+  GitHub Releases, including failed-verification no-op behavior and explicit
+  rollback;
 - usable iPhone recovery and quick-work flows.
 
 ## 27. Operations
@@ -2920,8 +3027,8 @@ The owner deliberately prepares each Host:
   M5, and the exact configured owner login;
 - Tailscale Host tag/grant and enrolled stable node/device-ID binding;
 - existing SSH administration from M5, used by the owner-run exact-tag installer
-  to stage verified Host/Guest release assets; Hosts need no GitHub CLI or
-  GitHub release credential;
+  to stage verified Host/Guest/image-builder release assets; Hosts need no
+  GitHub CLI or GitHub release credential;
 - an initial `mise run install:host -- <m2|tower> <tag>` from the nartctl checkout
   on M5, followed by the ordinary launchd/systemd service setup;
 - for a private nartctl repository only, an M5-local fine-grained contents-read
@@ -2933,7 +3040,13 @@ The owner deliberately prepares each Host:
   with its public fingerprint pinned in Host configuration and permissions or
   local-agent selection verified; setup explicitly chooses whether the identity
   is service-readable after reboot or may enter `needs-ssh-unlock`;
+- when Tower uses its owner-present 1Password identity, the companion
+  `nartctl-host` owner-agent-bridge systemd unit runs as `nartctower:nartctl`,
+  leaves the raw desktop socket owner-only, and exposes only the pinned signer
+  on the Host service's group-restricted stable socket;
 - launchd/systemd service;
+- rootless Docker on tower and Docker Desktop on m2, with the matching immutable
+  nartctl builder asset loaded and qualified for native base-disk construction;
 - Firecracker/KVM or vfkit/VZ dependencies;
 - networking helpers and permissions;
 - directly connected IPv4/IPv6 route discovery plus any local public/WAN aliases
@@ -2960,7 +3073,8 @@ machine-local installation for guest work.
 
 - M5 may stay awake while interactive work is active.
 - Hosts may be turned off when unused.
-- Completed results are fetched to M5 or pushed explicitly.
+- Completed artifacts are fetched to M5; repository changes are committed,
+  pushed, and reviewed through the owner's selected coding tools.
 - Sensitive Sandboxes are destroyed after review.
 - `nartctl artifact prune` and retention policies control ordinary disk growth.
 - Controller data participates in the owner's normal Mac backup practice.
@@ -2979,9 +3093,9 @@ The first usable version allows the owner to:
 
 1. Open the private Solid dashboard on M5 or iPhone.
 2. See m2 and tower with honest capacity and readiness.
-3. Install the platform-correct Host and Guest binaries on m2 and tower from an
-   exact immutable GitHub Release and reject an invalid asset without replacing
-   the working binary.
+3. Install the platform-correct Host, Guest, and image-builder assets on m2 and
+   tower from an exact immutable GitHub Release and reject an invalid asset
+   without replacing the working installation.
 4. Authenticate the Host sessions by their enrolled Tailscale identities and
    revoke one without confusing revocation with cordon.
 5. Submit a credentialless WorkOrder through `nartctl` or the dashboard.
@@ -2991,7 +3105,9 @@ The first usable version allows the owner to:
 8. Attach to its terminal and send a durable follow-up.
 9. Open two unique private preview URLs that target the same guest port in
    different VMs.
-10. Receive a patch/branch and filesystem artifacts.
+10. Inspect the retained workspace and filesystem artifacts, then use the
+    owner's normal Pi, Plannotator, Polygraph, Git, or GitHub workflow without a
+    parallel nartctl publication path.
 11. Restart or restore Controller, resynchronize complete Host inventory without
     stopping accepted Host work, and expose any restored-state mismatch safely.
 12. Reboot a Host, cold-boot its existing Sandbox disk, and continue the harness
@@ -3013,7 +3129,6 @@ ambiguities:
   files;
 - exact private preview DNS/TLS automation;
 - exact age/1Password bootstrap method on each Host;
-- result default: patch only, disposable branch push, or operator-selectable;
 - retention durations for Sandboxes and artifact classes;
 - which Templates, if any, should override automatic recovery with
   `pause-for-review` because of their external side effects.

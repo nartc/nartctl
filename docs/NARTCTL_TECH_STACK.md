@@ -394,6 +394,14 @@ real Controller placement endpoint through TanStack Query, renders explanations
 without treating them as authority, and feeds the selected proposal into the
 same TanStack Form review/submission path as Manual mode.
 
+The WorkOrder detail route is the infrastructure detail surface. It places the
+Sandbox's private preview links, lifecycle, terminal, escaped logs, declared
+tests, and artifacts together and retains the Sandbox until the owner discards
+it or changes retention. It has no commit, branch, push, pull-request, or review
+mutations. Pi, Plannotator, Polygraph, Git, GitHub CLI, and GitHub's UI remain
+external owner-selected collaboration tools; their actions never replace the
+live Controller preview with a deployment URL.
+
 Do not add Tailwind or a themed component suite. Accessibility and usable
 iPhone layouts are testable requirements, not a reason to import a large design
 system.
@@ -436,16 +444,25 @@ not enter the Controller database, Template, WorkOrder envelope, or 1Password
 input pipeline. A missing, locked, or mismatched identity is Host readiness
 `needs-ssh-unlock`, not a reason to fall back to HTTPS.
 
-Tower's Phase 1 Host configuration uses `agent` mode, the owner-session
-1Password socket at `/home/nartctower/.1password/agent.sock`, and the pinned
+Tower's Phase 1 Host configuration uses `agent` mode, the group-restricted
+filtered socket at `/run/nartctl-owner-agent/tower-github.sock`, and the pinned
 public fingerprint
-`SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`. Its availability policy is
-owner-present: Git-dependent work may enter `needs-ssh-unlock` after reboot or
-1Password lock until Chau unlocks the desktop session and authorizes the narrow
-relay. Do not make the socket group-readable, add the service account to the
-owner's session, or expose unselected agent identities. A future unattended
-provider may use a read-only GitHub App behind the same Host identity boundary;
-that provider is not a Phase 1 dependency.
+`SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`. A reviewed static Go
+owner-agent-bridge mode of the exact installed `nartctl-host` binary runs as
+`nartctower:nartctl`, connects to the unchanged owner-only 1Password socket at
+`/home/nartctower/.1password/agent.sock`, exposes only the selected signer, and
+serves no key-management or arbitrary-socket function. The stable output
+directory is created with `nartctl` group access; neither the raw 1Password
+socket nor unrelated identities become service-readable.
+
+Its availability policy is owner-present: Git-dependent work may enter
+`needs-ssh-unlock` after reboot or 1Password lock until Chau unlocks the desktop
+session and authorizes the bridge. A long-lived authorized bridge supports
+sequential Sandbox operations without a new nartctl ceremony per VM; 1Password
+still owns approval caching and lock behavior. An explicitly provisioned
+dedicated `keyFile` on the encrypted Host is the supported unattended personal
+alternative. Do not make the raw socket group-readable, add the service account
+to the owner's session, or expose unselected agent identities.
 
 For each Sandbox epoch or Prepare attempt, the Host creates a bounded relay
 backed by that configured identity and serves agent-protocol messages only for
@@ -496,6 +513,44 @@ prune/destroy data, or expose arbitrary process execution. Any future mutating
 local recovery command requires its own architecture decision and explicit
 failure/rollback contract.
 
+### Docker base-disk construction
+
+Docker is an explicit Host prerequisite only for compiling an Environment's
+pinned platform OCI filesystem into a bootable base disk. It is not the
+Controller, Host-agent, Guest-agent, VM runner, Template Prepare executor, or
+project workload runtime. Tower uses a rootless engine owned by the `nartctl`
+service identity; m2 uses Docker Desktop's Linux engine. Host readiness records
+the engine version, architecture, daemon ownership mode, and loaded builder
+identity and refuses image construction when they do not match the selected
+platform variant.
+
+The immutable nartctl release includes separate Linux AMD64 and ARM64 OCI
+archives for `nartctl-image-builder`. The installer verifies the GitHub Release
+asset digest before staging the archive, loads it into Docker, verifies the
+resulting image identity, and records that identity in Host configuration and
+inventory. No container registry, floating image tag, or Host-side build of the
+trusted builder is part of production installation.
+
+For one build, the Host reserves the configured image-builder slot, pulls the
+Environment's exact platform OCI digest, verifies Docker selected the declared
+OS/architecture/digest, creates but does not start the source container, and
+exports its flattened filesystem. The exact installed Guest binary and bounded
+metadata accompany that stream into the pinned builder. The builder runs with
+no network, read-only inputs, no Docker socket, bounded resources and duration,
+and one private output location. Inside its Linux boundary it validates the tar,
+injects `/sbin/nartctl-guest` and minimum boot files, creates ext4 without a loop
+mount, runs `e2fsck`, and emits the partial disk plus a closed manifest containing
+the base digest, builder identity, Guest/platform revision, architecture, size,
+and disk digest.
+
+The Host independently validates the manifest and output bounds, fsyncs the
+disk and directory, and atomically publishes the base image. A failed or
+cancelled build removes only its private partial output. Tower produces only
+AMD64/Firecracker inputs and m2 only ARM64/vfkit inputs. Dockerfile or project
+commands are not required for this base-materialization step; later Template
+Prepare runs repository code inside a disposable VM under the ordinary Guest,
+network, secret, and hygiene contracts.
+
 ### Prepared-image storage
 
 Prepared Template images are implemented by the Go Host agent as immutable
@@ -535,6 +590,31 @@ identity fingerprint may appear in build audit metadata, but it is not an image
 compatibility input because no identity material is published. The private key,
 live agent socket, and signer state are forbidden prepared-image contents.
 
+### Firecracker runtime substrate
+
+The first tower runtime implementation uses Firecracker's Unix HTTP API in
+direct mode behind `PlatformRuntime`; optional jailer integration remains a
+later hardening step behind the same interface. VM creation sends the complete
+boot source, writable root drive, vsock device, machine configuration, and
+`InstanceStart` action before reporting `running`. Host runtime state lives
+under `<dataDir>/runtime/sandboxes/<sandbox-id>/` and includes the exact boot
+spec plus PID, Linux process start-time ticks, and resolved executable path.
+Observation and termination require all three process-identity values to match,
+so PID reuse cannot cause adoption or signalling of an unrelated process.
+
+The runtime owns its API socket, Firecracker-vsock base path, console log, and
+process-state record. `destroy` removes those runtime files but deliberately
+does not remove the writable Sandbox disk; the higher lifecycle layer applies
+disk and protected-input retention together. `coldBoot` accepts only an absent
+or identity-verified stopped VMM and starts from the same retained disk.
+
+The initial `FileImageDiskBackend` makes a private full copy through a
+destination-directory temporary file, fsyncs the bytes, publishes without
+replacing an existing destination, and fsyncs the directory. Because no backing
+path is retained, deleting the prepared source cannot invalidate the Sandbox.
+Reflink optimization may replace the byte-copy operation only after proving the
+same standalone lifetime contract.
+
 ### Protocol
 
 Start with explicit, bounded, versioned JSON envelopes. This keeps the Effect
@@ -554,6 +634,25 @@ Do not add protobuf until profiling or protocol-evolution evidence shows that
 JSON plus fixtures is inadequate. Dashboard-only APIs may use Effect-native
 typed clients, but Host/Guest protocols cannot depend on TypeScript-only runtime
 metadata.
+
+The Firecracker Guest initiates a vsock connection to Host CID 2. Firecracker
+maps that connection to `<uds_path>_<port>`, where the Host listener already
+exists with owner-only permissions before VM start. The Guest sends
+`GuestHello` first. Host commands then use `GuestCommandRequest`, ordered
+`GuestCommandOutput`, and terminal `GuestCommandResult` envelopes. Requests are
+limited to 3,600 seconds and 16 MiB of combined output; individual decoded
+output chunks are limited to 64 KiB. The Guest executes argv directly without
+a shell unless the typed argv explicitly selects one, merges only the provided
+environment overlay, bounds output before encoding, and kills the command
+process group on timeout or transport cancellation.
+
+V1 starts Guest-managed repository, toolchain, workload, and harness commands as
+root inside the Linux VM and uses `/workspace` as the writable project root.
+This intentionally avoids guest sudo/user-namespace setup for the personal
+coding workflow. No physical-Host path, Docker engine socket, Tailscale socket,
+1Password socket, or unrestricted Host command channel is mounted into the
+Guest. Host interactions remain the typed Guest protocol, declared preview
+streams, protected-input delivery, and the subject-scoped SSH-agent relay.
 
 ## 4. Filesystem and repository layout
 
@@ -868,7 +967,9 @@ installed merely to inspect test source.
   uses a loopback SSH process fixture and temporary remote root to prove bounded
   staging, atomic replacement, handshake failure rollback, and that no GitHub
   token is passed to the remote side; it does not replace installer or SSH
-  modules.
+  modules. The same fixture covers the architecture-correct OCI builder asset,
+  Docker load/identity verification, mismatch rejection, and rollback to the
+  previously configured builder identity.
 - No test relies on wall-clock sleeps for scheduling or retry behavior.
 
 ### Solid
@@ -897,6 +998,10 @@ installed merely to inspect test source.
 - Assisted-placement component tests use the real Solid/TanStack path and MSW at
   the Controller HTTP boundary. They cover explanations, manual edits, fallback,
   and required confirmation; they do not mock the placement module.
+- WorkOrder detail tests render the real route and exercise retained preview,
+  lifecycle, terminal, checks, and artifacts. MSW verifies those infrastructure
+  controls never expose a Host credential and that no Git push, pull-request,
+  review, or GitHub-token API is present.
 - Component tests run the shared client with both relative same-origin and
   absolute cross-origin Controller base URLs. MSW assertions prove that cookies,
   credentials, `Authorization`, and API-token headers are absent while exact
@@ -936,12 +1041,21 @@ installed merely to inspect test source.
   of standalone Sandbox clones after their prepared source is deleted. Live
   platform tests prove exact WorkOrder source replaces the warm Ocean checkout
   on both architectures.
+- Base-disk builder tests use a fake command boundary for failure matrices and a
+  real Docker-labelled smoke gate for the complete source-container export,
+  networkless builder, Guest injection, ext4, `e2fsck`, manifest, digest, and
+  atomic publication path. The live Tower and m2 gates build only their native
+  architecture and boot the resulting disk through Firecracker and vfkit
+  respectively.
 - SSH Git tests use generated keys and a real loopback SSH server. They prove
   pinned-host-key enforcement, clone/fetch/push through the real Git/OpenSSH
   client, one selected agent identity, no Guest/prepared-image key bytes, relay
   teardown on fencing, recovery from Host-local key-file and filtered-agent
   modes, fingerprint mismatch rejection, and `needs-ssh-unlock` when the selected
-  identity is unavailable after restart.
+  identity is unavailable after restart. Linux integration additionally proves
+  the owner-agent bridge exposes only the pinned signer through its stable
+  group socket while the raw owner-session socket and unrelated signers remain
+  inaccessible to the Host service identity.
 - Host diagnostic tests run `version`, `status`, `doctor`, and `inventory`
   against real temporary Host files/SQLite and supervised process fixtures with
   no Controller. They verify stable JSON/stdout/stderr/exit behavior, permission
@@ -1073,14 +1187,15 @@ Root owns `/etc/nartctl` and grants the `nartctl` group read/traverse access;
 `RuntimeDirectory=nartctl`; setup does not maintain that volatile directory by
 hand. Root continues to own all installed executables and version-switch links.
 
-Host and Guest releases and the reviewed Host configuration are activated as
-one bounded installation transaction:
+Host, Guest, image-builder, and the reviewed Host configuration are activated
+as one bounded installation transaction:
 
 ```text
 /opt/nartctl/
   releases/vX.Y.Z/
     nartctl-host
     nartctl-guest
+    nartctl-image-builder.oci.tar
     install-manifest.json
   current -> releases/vX.Y.Z
   prerequisites/firecracker/...
@@ -1102,11 +1217,11 @@ atomic `current` switch and restart, the installer invokes `nartctl-host status
 protocol before the install succeeds. The helper validates the staged
 configuration with the Host's strict schema, installs it as
 `root:nartctl`/`0640`, and preserves the prior file until the handshake succeeds.
-A release switch, restart, or handshake failure restores both `current` and the
-prior configuration before restarting the prior service and reporting the
-attempted version. Retain the active release and the immediately preceding
-successful release; prune older application releases only after a successful
-handshake.
+A builder-load, release-switch, restart, or handshake failure restores
+`current`, the prior configuration, and the prior loaded builder identity before
+restarting the prior service and reporting the attempted version. Retain the
+active release and the immediately preceding successful release; prune older
+application releases only after a successful handshake.
 
 Tower's owner-run installer stages one attempt at
 `/var/tmp/nartctl-installer/incoming`, owned by `nartctower:nartctower` with mode
@@ -1118,15 +1233,17 @@ only passwordless sudo rule is the literal command:
 nartctower ALL=(root) NOPASSWD: /usr/local/libexec/nartctl-install-host
 ```
 
-Manifest schema v2 contains exactly four staged regular files: Host, Guest,
-`host.yaml`, and `install-manifest.json`. The helper rejects symlinks, extra
-entries, malformed manifests, wrong fixed names/platform metadata, size or
-digest mismatches, invalid Host configuration, and files above their bounds. It
-serializes through a fixed root-owned lock, writes only the approved
-`/opt/nartctl` release paths and `/etc/nartctl/host.yaml`, controls only
+Manifest schema v3 contains exactly five staged regular files: Host, Guest,
+`nartctl-image-builder.oci.tar`, `host.yaml`, and `install-manifest.json`. The
+helper rejects symlinks, extra entries, malformed manifests, wrong fixed
+names/platform metadata, size or digest mismatches, invalid Host configuration,
+and files above their bounds. It serializes through a fixed root-owned lock,
+writes only the approved `/opt/nartctl` release paths and
+`/etc/nartctl/host.yaml`, performs only the fixed builder load and identity
+verification against the configured Docker engine, controls only
 `nartctl-host.service`, and performs the compatible local status handshake. It
-accepts no caller-selected path, command, service name, or environment-based
-destination override.
+accepts no caller-selected path, image name, command, service name, or
+environment-based destination override.
 
 ## 10. Standard tasks
 
@@ -1145,11 +1262,11 @@ optional:
 | `mise run test:e2e` | Run Playwright Chromium tests |
 | `mise run test:race` | Run the supported Go race suite |
 | `mise run check` | Run Biome CI, goimports verification, `go vet`, TypeScript 7 typecheck, tests, and protocol fixtures |
-| `mise run build` | Build Controller, CLI, dashboard assets, Host, and Guest |
+| `mise run build` | Build Controller, CLI, dashboard assets, Host, Guest, and the native image-builder archive |
 | `mise run release:build` | Build the complete tagged platform-asset matrix into `dist/release` without publishing |
 | `mise run release:verify` | Verify platform names, archive contents, embedded metadata, and clean-tree/tag consistency without publishing |
 | `mise run install:m5 -- vX.Y.Z` | Download, verify, and atomically install one exact Controller/CLI/dashboard release for M5 without activating services |
-| `mise run install:host -- <m2\|tower> vX.Y.Z` | On M5, download and verify exact Host/Guest assets, stage them over SSH, atomically install, restart, handshake, and retain rollback |
+| `mise run install:host -- <m2\|tower> vX.Y.Z` | On M5, download and verify exact Host/Guest/image-builder assets, stage them over SSH, atomically install and load them, restart, handshake, and retain rollback |
 | `mise run audit` | Run the selected JS dependency audit path and `govulncheck ./...` |
 
 Root pnpm scripts may provide the JavaScript portions behind these tasks, but
@@ -1177,6 +1294,8 @@ dist/
   bin/
     nartctl-host-<os>-<arch>
     nartctl-guest-linux-<arch>
+  image-builder/
+    nartctl-image-builder-linux-<arch>.oci.tar
 ```
 
 Go builds use reproducible flags and inject only the nartctl version, Git commit,
@@ -1214,11 +1333,14 @@ nartctl-host_vX.Y.Z_darwin_arm64
 nartctl-host_vX.Y.Z_linux_amd64
 nartctl-guest_vX.Y.Z_linux_arm64
 nartctl-guest_vX.Y.Z_linux_amd64
+nartctl-image-builder_vX.Y.Z_linux_arm64.oci.tar
+nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
 ```
 
 The Controller archive contains the Node production deployment, migrations,
 CLI, dashboard, and runtime-config example. The M5 installer downloads the
-native Host binary plus the Linux Guest binary matching each selected Host and
+native Host binary, the Linux Guest binary matching each selected Host, and the
+native Linux image-builder archive matching that Host's Docker engine, then
 stages them over SSH. Asset names and embedded
 OS/architecture/version/commit metadata must agree.
 
@@ -1245,14 +1367,16 @@ OS/architecture/version/commit metadata. There is no `latest` URL, floating
 release channel, startup self-update, unverified `curl | sh`, parallel checksum
 manifest, or separate provenance-verification system.
 
-`install:host` runs only on M5. After verification it copies the exact Host and
-Guest assets and the named Host's reviewed repository `host.yaml` to a bounded
-staging path on the manually configured Host through `scp`, then invokes the
-narrow remote installation step through `ssh`. The remote step verifies and
-fsyncs the files, validates the configuration, activates the candidate release
-and configuration, restarts the service, waits for a compatible handshake, and
-retains the prior release and configuration for rollback. The M5 side verifies
-the helper-reported configuration digest before reporting success. Neither Host
+`install:host` runs only on M5. After verification it copies the exact Host,
+Guest, and matching image-builder assets plus the named Host's reviewed
+repository `host.yaml` to a bounded staging path on the manually configured
+Host through `scp`, then invokes the narrow remote installation step through
+`ssh`. The remote step verifies and fsyncs the files, loads and verifies the OCI
+builder through the already configured Docker engine, validates the
+configuration, activates the candidate release and configuration, restarts the
+service, waits for a compatible handshake, and retains the prior release,
+configuration, and builder identity for rollback. The M5 side verifies the
+helper-reported configuration digest before reporting success. Neither Host
 needs Node, GitHub CLI, a downloader, or a GitHub release token.
 
 Public release downloads require no credential. If the repository is private,
@@ -1266,11 +1390,12 @@ metadata read is implicit. Store only its `op://` reference in M5 configuration;
 the installer resolves it at execution time and does not persist the literal in
 its install manifest or logs. If the repository is public, configure no PAT.
 
-GitHub Releases distribute nartctl-owned application output, not VM images or
-private runtime data. Environment platform variants pin their upstream base-image
-sources and digests. Prepared images, writable Sandbox disks, logs, and work
-artifacts remain Host-local; Firecracker, vfkit, Tailscale, and 1Password remain
-explicit machine prerequisites rather than repackaged assets.
+GitHub Releases distribute nartctl-owned application and trusted image-builder
+output, not bootable VM images or private runtime data. Environment platform
+variants pin their upstream base-image sources and digests. Base disks, prepared
+images, writable Sandbox disks, logs, and work artifacts remain Host-local;
+Docker, Firecracker, vfkit, Tailscale, and 1Password remain explicit machine
+prerequisites rather than repackaged services.
 
 ### M5 installed layout and agent entrypoint
 
@@ -1350,15 +1475,17 @@ The baseline does not include:
 - Prisma, Drizzle, Kysely, or a remote database;
 - protobuf/gRPC before JSON proves inadequate;
 - Nx, Turborepo, Bazel, Make, Just, Nix, asdf, or a devcontainer;
-- Docker as a dependency of Controller development or Host/Guest operation;
-- this does not prohibit Docker or containers used by repository workloads
-  inside a Guest; it prohibits making Docker the nartctl Controller, Host-agent,
-  Guest-agent, or VM-runner substrate;
+- Docker as the Controller, Host-agent, Guest-agent, Template Prepare executor,
+  project workload runtime, or VM-runner substrate; Docker is a deliberate Host
+  prerequisite only for the bounded, pinned base-disk construction boundary,
+  and repository workloads may separately use containers inside a Guest;
 - a package registry, container registry, S3 bucket, custom update server, or
-  mutable `latest` download for nartctl Host/Guest distribution beside immutable
-  GitHub Releases;
-- GitHub CLI on M5, m2, tower, or as a repository tool; release publication and
-  verified installation use the REST API through repository-owned code;
+  mutable `latest` download for nartctl Host/Guest/image-builder distribution
+  beside immutable GitHub Releases;
+- GitHub CLI as a required nartctl infrastructure dependency on M5, m2, or
+  tower; nartctl release publication and verified installation use the REST API
+  through repository-owned code, while owner-selected tools inside a Guest may
+  include GitHub CLI or any other collaboration client they need;
 - a parallel checksum manifest, custom build-provenance verifier, or VM-image
   publishing workflow beside GitHub's immutable-release metadata and asset
   digests;

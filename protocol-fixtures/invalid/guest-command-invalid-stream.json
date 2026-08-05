@@ -1,0 +1,9 @@
+{
+	"_tag": "GuestCommandOutput",
+	"protocolVersion": 1,
+	"requestId": "12121212-1212-4121-8121-121212121212",
+	"sandboxId": "33333333-3333-4333-8333-333333333333",
+	"sequence": 1,
+	"stream": "combined",
+	"dataBase64": "aGVsbG8="
+}

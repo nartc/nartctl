@@ -45,6 +45,9 @@ export type ArtifactId = typeof ArtifactId.Type;
 export const InputId = randomId("InputId");
 export type InputId = typeof InputId.Type;
 
+export const GuestRequestId = randomId("GuestRequestId");
+export type GuestRequestId = typeof GuestRequestId.Type;
+
 export const StreamId = randomId("StreamId");
 export type StreamId = typeof StreamId.Type;
 

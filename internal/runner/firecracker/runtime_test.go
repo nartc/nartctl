@@ -1,0 +1,254 @@
+package firecracker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nartc/nartctl/internal/runner"
+)
+
+type fakeProcessManager struct {
+	starts     []ProcessStart
+	identities []runner.ProcessIdentity
+	statuses   map[int]ProcessStatus
+	stops      []runner.ProcessIdentity
+}
+
+func (manager *fakeProcessManager) Start(_ context.Context, input ProcessStart) (runner.ProcessIdentity, error) {
+	manager.starts = append(manager.starts, input)
+	identity := runner.ProcessIdentity{
+		PID:            1000 + len(manager.starts),
+		StartTimeTicks: uint64(2000 + len(manager.starts)),
+		ExecutablePath: input.Executable,
+	}
+	manager.identities = append(manager.identities, identity)
+	manager.statuses[identity.PID] = ProcessAlive
+	return identity, nil
+}
+
+func (manager *fakeProcessManager) Inspect(_ context.Context, identity runner.ProcessIdentity) (ProcessStatus, error) {
+	status, ok := manager.statuses[identity.PID]
+	if !ok {
+		return ProcessAbsent, nil
+	}
+	return status, nil
+}
+
+func (manager *fakeProcessManager) Stop(_ context.Context, identity runner.ProcessIdentity) error {
+	manager.stops = append(manager.stops, identity)
+	if manager.statuses[identity.PID] == ProcessAlive {
+		manager.statuses[identity.PID] = ProcessAbsent
+	}
+	return nil
+}
+
+type fakeAPIClient struct {
+	configurations []BootConfiguration
+	err            error
+}
+
+func (client *fakeAPIClient) ConfigureAndStart(_ context.Context, config BootConfiguration) error {
+	client.configurations = append(client.configurations, config)
+	return client.err
+}
+
+type immediateSocketWaiter struct{}
+
+func (immediateSocketWaiter) Wait(context.Context, string) error { return nil }
+
+type runtimeFixture struct {
+	runtime   *Runtime
+	processes *fakeProcessManager
+	api       *fakeAPIClient
+	spec      runner.SandboxSpec
+}
+
+func newRuntimeFixture(t *testing.T) runtimeFixture {
+	t.Helper()
+	root, err := os.MkdirTemp("/tmp", "nrt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	kernelPath := filepath.Join(root, "vmlinux")
+	diskPath := filepath.Join(root, "disk.raw")
+	for _, path := range []string{kernelPath, diskPath} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	processes := &fakeProcessManager{statuses: make(map[int]ProcessStatus)}
+	api := &fakeAPIClient{}
+	runtime, err := New(Options{
+		FirecrackerPath: "/usr/local/bin/firecracker",
+		StateDir:        filepath.Join(root, "runtime"),
+		Processes:       processes,
+		API:             api,
+		Sockets:         immediateSocketWaiter{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeFixture{
+		runtime:   runtime,
+		processes: processes,
+		api:       api,
+		spec: runner.SandboxSpec{
+			ID:              "33333333-3333-4333-8333-333333333333",
+			KernelImagePath: kernelPath,
+			DiskPath:        diskPath,
+			BootArgs:        "console=ttyS0 reboot=k init=/sbin/nartctl-guest",
+			VCPUCount:       2,
+			MemoryMiB:       512,
+			GuestCID:        3,
+			GuestPort:       1024,
+		},
+	}
+}
+
+func TestRuntimeCreatePersistsIdentityAndConfiguresFirecracker(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	created, err := fixture.runtime.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.State != runner.RuntimeRunning || created.Reason != "created" || created.Process == nil {
+		t.Fatalf("created observation = %#v", created)
+	}
+	if len(fixture.processes.starts) != 1 || len(fixture.api.configurations) != 1 {
+		t.Fatalf("starts = %d, configurations = %d", len(fixture.processes.starts), len(fixture.api.configurations))
+	}
+	configuration := fixture.api.configurations[0]
+	if configuration.DiskPath != fixture.spec.DiskPath || configuration.KernelPath != fixture.spec.KernelImagePath {
+		t.Fatalf("configuration = %#v", configuration)
+	}
+	observed, err := fixture.runtime.Observe(context.Background(), fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.State != runner.RuntimeRunning || observed.Reason != "process-identity-matched" {
+		t.Fatalf("observed = %#v", observed)
+	}
+}
+
+func TestRuntimeColdBootsTheSameWritableDiskAfterProcessLoss(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	created, err := fixture.runtime.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.processes.statuses[created.Process.PID] = ProcessAbsent
+
+	coldBooted, err := fixture.runtime.ColdBoot(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if coldBooted.Reason != "cold-booted" || coldBooted.Process == nil || coldBooted.Process.PID == created.Process.PID {
+		t.Fatalf("cold boot observation = %#v", coldBooted)
+	}
+	if len(fixture.api.configurations) != 2 {
+		t.Fatalf("configuration count = %d, want 2", len(fixture.api.configurations))
+	}
+	if fixture.api.configurations[0].DiskPath != fixture.api.configurations[1].DiskPath {
+		t.Fatal("cold boot did not reuse the retained writable disk")
+	}
+}
+
+func TestRuntimeReportsPIDReuseAndDoesNotTreatItAsRunning(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	created, err := fixture.runtime.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.processes.statuses[created.Process.PID] = ProcessIdentityMismatch
+
+	observed, err := fixture.runtime.Observe(context.Background(), fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.State != runner.RuntimeStopped || observed.Reason != "process-identity-mismatch" {
+		t.Fatalf("observation = %#v", observed)
+	}
+	if err := fixture.runtime.Destroy(context.Background(), fixture.spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.processes.stops) != 1 || fixture.processes.stops[0] != *created.Process {
+		t.Fatalf("stop identities = %#v", fixture.processes.stops)
+	}
+}
+
+func TestRuntimeConfigurationFailureStopsVMMAndRetainsDisk(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	fixture.api.err = errors.New("rejected configuration")
+	if _, err := fixture.runtime.Create(context.Background(), fixture.spec); err == nil {
+		t.Fatal("Firecracker API failure was accepted")
+	}
+	if len(fixture.processes.stops) != 1 {
+		t.Fatalf("stop count = %d, want 1", len(fixture.processes.stops))
+	}
+	if _, err := os.Stat(fixture.spec.DiskPath); err != nil {
+		t.Fatalf("configuration failure removed writable disk: %v", err)
+	}
+	observed, err := fixture.runtime.Observe(context.Background(), fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.State != runner.RuntimeAbsent {
+		t.Fatalf("observation = %#v, want absent", observed)
+	}
+}
+
+func TestRuntimeDestroyIsIdempotentAndLeavesWritableDisk(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	if _, err := fixture.runtime.Create(context.Background(), fixture.spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runtime.Destroy(context.Background(), fixture.spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runtime.Destroy(context.Background(), fixture.spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fixture.spec.DiskPath); err != nil {
+		t.Fatalf("runtime destroy removed lifecycle-owned disk: %v", err)
+	}
+}
+
+func TestDefaultBootArgsCarriesGuestHandshakeIdentityAndVsockTarget(t *testing.T) {
+	t.Parallel()
+
+	bootArgs, err := DefaultBootArgs(GuestBootParameters{
+		SandboxID:                    "33333333-3333-4333-8333-333333333333",
+		PreparedImageRevision:        "simple-linux-amd64-v1",
+		ConfiguredTemplateRevisionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		GuestPort:                    1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"init=/sbin/nartctl-guest",
+		"nartctl.sandbox_id=33333333-3333-4333-8333-333333333333",
+		"nartctl.prepared_image_revision=simple-linux-amd64-v1",
+		"nartctl.configured_template_revision_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		"nartctl.guest_dial=vsock:2:1024",
+	} {
+		if !strings.Contains(bootArgs, want) {
+			t.Fatalf("boot args %q do not contain %q", bootArgs, want)
+		}
+	}
+}

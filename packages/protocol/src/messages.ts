@@ -5,6 +5,7 @@ import {
 	ExecutionEpoch,
 	ExecutionEpochId,
 	FencingToken,
+	GuestRequestId,
 	HostId,
 	IncarnationId,
 	InputId,
@@ -90,6 +91,75 @@ export class GuestHello extends Schema.TaggedClass<GuestHello>()("GuestHello", {
 	configuredTemplateRevisionId: TemplateRevisionId,
 }) {}
 
+const GuestCommandArgument = NonEmptyString.pipe(
+	Schema.check(Schema.isPattern(/^[^\0]+$/, { expected: "a nonempty NUL-free argument" })),
+);
+const GuestCommandArgv = Schema.Array(GuestCommandArgument).pipe(
+	Schema.check(Schema.isMinLength(1)),
+);
+const GuestWorkingDirectory = NonEmptyString.pipe(
+	Schema.check(Schema.isPattern(/^\/[^\0]*$/, { expected: "an absolute NUL-free Guest path" })),
+);
+const GuestEnvironmentName = NonEmptyString.pipe(
+	Schema.check(Schema.isPattern(/^[^=\0]+$/, { expected: "a valid environment name" })),
+);
+const GuestEnvironmentValue = Schema.String.pipe(
+	Schema.check(Schema.isPattern(/^[^\0]*$/, { expected: "a NUL-free environment value" })),
+);
+const GuestCommandTimeoutSeconds = PositiveInteger.pipe(
+	Schema.check(Schema.isLessThanOrEqualTo(3600)),
+);
+const GuestCommandMaxOutputBytes = PositiveInteger.pipe(
+	Schema.check(Schema.isLessThanOrEqualTo(16 * 1024 * 1024)),
+);
+const Base64Bytes = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(87_384)),
+	Schema.check(
+		Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+			expected: "nonempty RFC 4648 base64 bytes",
+		}),
+	),
+);
+
+export class GuestCommandRequest extends Schema.TaggedClass<GuestCommandRequest>()(
+	"GuestCommandRequest",
+	{
+		protocolVersion: ProtocolVersion,
+		requestId: GuestRequestId,
+		sandboxId: SandboxId,
+		argv: GuestCommandArgv,
+		workingDirectory: Schema.optionalKey(GuestWorkingDirectory),
+		environment: Schema.Record(GuestEnvironmentName, GuestEnvironmentValue),
+		timeoutSeconds: GuestCommandTimeoutSeconds,
+		maxOutputBytes: GuestCommandMaxOutputBytes,
+	},
+) {}
+
+export class GuestCommandOutput extends Schema.TaggedClass<GuestCommandOutput>()(
+	"GuestCommandOutput",
+	{
+		protocolVersion: ProtocolVersion,
+		requestId: GuestRequestId,
+		sandboxId: SandboxId,
+		sequence: PositiveInteger,
+		stream: Schema.Literals(["stdout", "stderr"]),
+		dataBase64: Base64Bytes,
+	},
+) {}
+
+export class GuestCommandResult extends Schema.TaggedClass<GuestCommandResult>()(
+	"GuestCommandResult",
+	{
+		protocolVersion: ProtocolVersion,
+		requestId: GuestRequestId,
+		sandboxId: SandboxId,
+		exitCode: Schema.Int,
+		signal: Schema.optionalKey(NonEmptyString),
+		timedOut: Schema.Boolean,
+		outputTruncated: Schema.Boolean,
+	},
+) {}
+
 export class HostEvent extends Schema.TaggedClass<HostEvent>()("HostEvent", {
 	protocolVersion: ProtocolVersion,
 	hostId: HostId,
@@ -156,6 +226,9 @@ export const ProtocolMessage = Schema.Union([
 	DesiredState,
 	ObservedSnapshot,
 	GuestHello,
+	GuestCommandRequest,
+	GuestCommandOutput,
+	GuestCommandResult,
 	HostEvent,
 	InputIntent,
 	DialRequest,

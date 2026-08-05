@@ -2,11 +2,13 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -210,6 +212,51 @@ type GuestHello struct {
 
 func (GuestHello) messageTag() string { return "GuestHello" }
 
+const (
+	MaxGuestCommandTimeoutSeconds = 3600
+	MaxGuestCommandOutputBytes    = 16 * 1024 * 1024
+	MaxGuestCommandChunkBytes     = 64 * 1024
+)
+
+type GuestCommandRequest struct {
+	Tag              string            `json:"_tag"`
+	ProtocolVersion  int               `json:"protocolVersion"`
+	RequestID        RandomID          `json:"requestId"`
+	SandboxID        RandomID          `json:"sandboxId"`
+	Argv             []string          `json:"argv"`
+	WorkingDirectory string            `json:"workingDirectory,omitempty"`
+	Environment      map[string]string `json:"environment"`
+	TimeoutSeconds   uint64            `json:"timeoutSeconds"`
+	MaxOutputBytes   uint64            `json:"maxOutputBytes"`
+}
+
+func (GuestCommandRequest) messageTag() string { return "GuestCommandRequest" }
+
+type GuestCommandOutput struct {
+	Tag             string   `json:"_tag"`
+	ProtocolVersion int      `json:"protocolVersion"`
+	RequestID       RandomID `json:"requestId"`
+	SandboxID       RandomID `json:"sandboxId"`
+	Sequence        uint64   `json:"sequence"`
+	Stream          string   `json:"stream"`
+	DataBase64      string   `json:"dataBase64"`
+}
+
+func (GuestCommandOutput) messageTag() string { return "GuestCommandOutput" }
+
+type GuestCommandResult struct {
+	Tag             string   `json:"_tag"`
+	ProtocolVersion int      `json:"protocolVersion"`
+	RequestID       RandomID `json:"requestId"`
+	SandboxID       RandomID `json:"sandboxId"`
+	ExitCode        int      `json:"exitCode"`
+	Signal          string   `json:"signal,omitempty"`
+	TimedOut        bool     `json:"timedOut"`
+	OutputTruncated bool     `json:"outputTruncated"`
+}
+
+func (GuestCommandResult) messageTag() string { return "GuestCommandResult" }
+
 type HostEvent struct {
 	Tag              string            `json:"_tag"`
 	ProtocolVersion  int               `json:"protocolVersion"`
@@ -342,6 +389,21 @@ func Decode(data []byte) (Message, error) {
 		message, err = decodeExact[ObservedSnapshot](data)
 	case "GuestHello":
 		message, err = decodeExact[GuestHello](data)
+	case "GuestCommandRequest":
+		message, err = decodeExact[GuestCommandRequest](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "argv", "environment", "timeoutSeconds", "maxOutputBytes")
+		}
+	case "GuestCommandOutput":
+		message, err = decodeExact[GuestCommandOutput](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "sequence", "stream", "dataBase64")
+		}
+	case "GuestCommandResult":
+		message, err = decodeExact[GuestCommandResult](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "exitCode", "timedOut", "outputTruncated")
+		}
 	case "HostEvent":
 		message, err = decodeExact[HostEvent](data)
 	case "InputIntent":
@@ -375,6 +437,19 @@ func decodeExact[T any](data []byte) (T, error) {
 	return value, nil
 }
 
+func requireJSONFields(data []byte, fields ...string) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if _, present := object[field]; !present {
+			return fmt.Errorf("message is missing required field %q", field)
+		}
+	}
+	return nil
+}
+
 func validate(message Message) error {
 	switch value := message.(type) {
 	case ControllerHello:
@@ -404,6 +479,44 @@ func validate(message Message) error {
 			value.LastProducedSequence,
 			value.LastAcknowledgedSequence,
 		)
+	case GuestHello:
+		if value.AgentVersion == "" || value.PreparedImageRevision == "" {
+			return errors.New("GuestHello runtime metadata is incomplete")
+		}
+	case GuestCommandRequest:
+		if len(value.Argv) == 0 || value.Argv[0] == "" {
+			return errors.New("Guest command argv must not be empty")
+		}
+		for _, argument := range value.Argv {
+			if argument == "" || strings.ContainsRune(argument, 0) {
+				return errors.New("Guest command arguments must be nonempty and contain no NUL bytes")
+			}
+		}
+		if value.TimeoutSeconds == 0 || value.TimeoutSeconds > MaxGuestCommandTimeoutSeconds {
+			return errors.New("Guest command timeout is outside the supported range")
+		}
+		if value.MaxOutputBytes == 0 || value.MaxOutputBytes > MaxGuestCommandOutputBytes {
+			return errors.New("Guest command output bound is outside the supported range")
+		}
+		if value.WorkingDirectory != "" && !strings.HasPrefix(value.WorkingDirectory, "/") {
+			return errors.New("Guest command working directory must be absolute")
+		}
+		if value.Environment == nil {
+			return errors.New("Guest command environment must be an object")
+		}
+		for name, item := range value.Environment {
+			if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(item, 0) {
+				return errors.New("Guest command environment contains an invalid name or value")
+			}
+		}
+	case GuestCommandOutput:
+		if value.Sequence == 0 || (value.Stream != "stdout" && value.Stream != "stderr") {
+			return errors.New("Guest command output metadata is invalid")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(value.DataBase64)
+		if err != nil || len(decoded) == 0 || len(decoded) > MaxGuestCommandChunkBytes {
+			return errors.New("Guest command output is not nonempty base64 data")
+		}
 	case ObservedSnapshot:
 		return validateSequences(
 			value.FirstAvailableSequence,
