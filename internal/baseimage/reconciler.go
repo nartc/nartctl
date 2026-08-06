@@ -18,13 +18,14 @@ type BuildService interface {
 }
 
 type Reconciler struct {
-	HostID        protocol.RandomID
-	BootID        protocol.RandomID
-	Platform      string
-	DataDirectory string
-	GuestCommit   string
-	GuestProtocol int
-	Builder       BuildService
+	HostID          protocol.RandomID
+	BootID          protocol.RandomID
+	RestartEvidence protocol.HostRestartEvidence
+	Platform        string
+	DataDirectory   string
+	GuestCommit     string
+	GuestProtocol   int
+	Builder         BuildService
 }
 
 func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.DesiredState) (protocol.ObservedSnapshot, error) {
@@ -58,10 +59,11 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 		ProtocolVersion:          protocol.Version,
 		HostID:                   reconciler.HostID,
 		BootID:                   reconciler.BootID,
+		RestartEvidence:          reconciler.RestartEvidence,
 		AcceptedWorkOrderIDs:     []protocol.RandomID{},
 		Sandboxes:                []protocol.Sandbox{},
 		ExecutionEpochs:          []protocol.ExecutionEpoch{},
-		ActiveProcessIDs:         []uint64{},
+		SandboxInventory:         []protocol.ObservedSandboxInventory{},
 		FreeDiskBytes:            freeDiskBytes,
 		FirstAvailableSequence:   0,
 		LastProducedSequence:     0,

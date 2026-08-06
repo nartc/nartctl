@@ -17,6 +17,7 @@ import (
 
 	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
+	"github.com/nartc/nartctl/internal/hostinventory"
 	"github.com/nartc/nartctl/internal/hostreconcile"
 	"github.com/nartc/nartctl/internal/hostsession"
 	"github.com/nartc/nartctl/internal/protocol"
@@ -149,6 +150,10 @@ func runServe(arguments []string) error {
 			Runtime: nativeRuntime, StateDirectory: runtimeStateDirectory,
 		},
 	}
+	lifecycle, err := host.BeginLifecycle(config.Storage.DataDir, bootID)
+	if err != nil {
+		return fmt.Errorf("begin Host lifecycle: %w", err)
+	}
 	hello := host.NewHello(config, inventory, currentBuild(), bootID)
 	sessionRunner := hostsession.Runner{
 		Client: hostsession.Client{
@@ -162,14 +167,24 @@ func runServe(arguments []string) error {
 		Logger: slog.Default(),
 		Reconciler: hostreconcile.Reconciler{
 			BaseImages: baseimage.Reconciler{
-				HostID: hello.HostID, BootID: hello.BootID, Platform: config.Platform,
+				HostID: hello.HostID, BootID: hello.BootID, RestartEvidence: lifecycle.Evidence, Platform: config.Platform,
 				DataDirectory: config.Storage.DataDir, GuestCommit: installed.Commit,
 				GuestProtocol: installed.ProtocolVersion, Builder: baseImageService,
 			},
 			SandboxExercises: exerciseService,
+			SandboxInventory: hostinventory.Collector{
+				DataDirectory: config.Storage.DataDir, RuntimeDirectory: runtimeStateDirectory,
+				Runtime: nativeRuntime,
+			},
 		},
 	}
-	return runServices(ctx, cancel, statusService, sessionRunner)
+	if err := runServices(ctx, cancel, statusService, sessionRunner); err != nil {
+		return err
+	}
+	if err := lifecycle.MarkClean(); err != nil {
+		return fmt.Errorf("mark Host lifecycle clean: %w", err)
+	}
+	return nil
 }
 
 func logStartupReadiness(logger *slog.Logger, inventory host.Inventory) {

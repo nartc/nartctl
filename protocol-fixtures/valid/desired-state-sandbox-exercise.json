@@ -1,7 +1,8 @@
 {
 	"_tag": "DesiredState",
-	"protocolVersion": 3,
+	"protocolVersion": 4,
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
+	"mode": "reconcile",
 	"revision": 2,
 	"acceptedWorkOrders": [],
 	"sandboxes": [],

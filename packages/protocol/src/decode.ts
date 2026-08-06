@@ -36,6 +36,31 @@ const validateMessage = Effect.fn("Protocol.validateMessage")(function* (message
 		});
 	}
 	if (message._tag === "ObservedSnapshot") {
+		const restart = message.restartEvidence;
+		const restartIsConsistent =
+			(restart.classification === "unknown" && restart.previousBootId === undefined) ||
+			(restart.classification === "same-host-boot" &&
+				restart.previousBootId === message.bootId) ||
+			((restart.classification === "clean-host-restart" ||
+				restart.classification === "unclean-host-restart") &&
+				restart.previousBootId !== undefined &&
+				restart.previousBootId !== message.bootId);
+		if (!restartIsConsistent) {
+			return yield* ProtocolDecodeError.make({
+				reason: "invalid-message",
+				detail: "Host restart evidence does not match the snapshot boot identity",
+			});
+		}
+		const sandboxIds = new Set<string>();
+		for (const entry of message.sandboxInventory) {
+			if (sandboxIds.has(entry.sandboxId)) {
+				return yield* ProtocolDecodeError.make({
+					reason: "invalid-message",
+					detail: `Observed Sandbox inventory repeats ${entry.sandboxId}`,
+				});
+			}
+			sandboxIds.add(entry.sandboxId);
+		}
 		for (const image of message.baseImages) {
 			if (
 				(image.status === "succeeded" &&

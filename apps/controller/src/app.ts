@@ -5,6 +5,7 @@ import { Layer } from "effect";
 import { BaseImageStoreLive } from "./base-images.js";
 import type { ControllerConfig } from "./config.js";
 import { HostEnrollmentStoreLive } from "./enrollment.js";
+import { HostResyncStoreLive } from "./host-resync.js";
 import type { ControllerSessionIdentity } from "./host-session.js";
 import { hostSessionServerLayer } from "./host-session-server.js";
 import { runControllerMigrations } from "./migrations.js";
@@ -26,6 +27,7 @@ export const controllerAppLayer = (
 	const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 	const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 	const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
+	const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
 	const tailnetIdentityLayer = TailnetIdentity.layerMacOSLocalAPI({
 		sharedDirectory: config.tailscaleLocalApi.sharedDirectory,
 		capabilityVersion: config.tailscaleLocalApi.capabilityVersion,
@@ -34,6 +36,7 @@ export const controllerAppLayer = (
 		enrollmentLayer,
 		baseImageLayer,
 		sandboxExerciseLayer,
+		hostResyncLayer,
 		tailnetIdentityLayer,
 	);
 	const hostSessionServer = hostSessionServerLayer(config.hostSession, controller).pipe(

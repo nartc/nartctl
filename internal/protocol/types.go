@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	Version                = 3
+	Version                = 4
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
@@ -237,6 +237,7 @@ type DesiredState struct {
 	Tag                string                  `json:"_tag"`
 	ProtocolVersion    int                     `json:"protocolVersion"`
 	IncarnationID      RandomID                `json:"incarnationId"`
+	Mode               string                  `json:"mode"`
 	Revision           uint64                  `json:"revision"`
 	AcceptedWorkOrders []WorkOrder             `json:"acceptedWorkOrders"`
 	Sandboxes          []Sandbox               `json:"sandboxes"`
@@ -250,21 +251,42 @@ type DesiredState struct {
 
 func (DesiredState) messageTag() string { return "DesiredState" }
 
+type HostProcessIdentity struct {
+	PID            uint64 `json:"pid"`
+	StartTimeTicks uint64 `json:"startTimeTicks"`
+	ExecutablePath string `json:"executablePath"`
+}
+
+type ObservedSandboxInventory struct {
+	SandboxID     RandomID             `json:"sandboxId"`
+	DiskState     string               `json:"diskState"`
+	DiskSizeBytes *uint64              `json:"diskSizeBytes,omitempty"`
+	RuntimeState  string               `json:"runtimeState"`
+	Process       *HostProcessIdentity `json:"process,omitempty"`
+	RuntimeReason string               `json:"runtimeReason"`
+}
+
+type HostRestartEvidence struct {
+	Classification string    `json:"classification"`
+	PreviousBootID *RandomID `json:"previousBootId,omitempty"`
+}
+
 type ObservedSnapshot struct {
-	Tag                      string                    `json:"_tag"`
-	ProtocolVersion          int                       `json:"protocolVersion"`
-	HostID                   RandomID                  `json:"hostId"`
-	BootID                   RandomID                  `json:"bootId"`
-	AcceptedWorkOrderIDs     []RandomID                `json:"acceptedWorkOrderIds"`
-	Sandboxes                []Sandbox                 `json:"sandboxes"`
-	ExecutionEpochs          []ExecutionEpoch          `json:"executionEpochs"`
-	ActiveProcessIDs         []uint64                  `json:"activeProcessIds"`
-	FreeDiskBytes            uint64                    `json:"freeDiskBytes"`
-	FirstAvailableSequence   uint64                    `json:"firstAvailableSequence"`
-	LastProducedSequence     uint64                    `json:"lastProducedSequence"`
-	LastAcknowledgedSequence uint64                    `json:"lastAcknowledgedSequence"`
-	BaseImages               []ObservedBaseImage       `json:"baseImages"`
-	SandboxExercises         []ObservedSandboxExercise `json:"sandboxExercises"`
+	Tag                      string                     `json:"_tag"`
+	ProtocolVersion          int                        `json:"protocolVersion"`
+	HostID                   RandomID                   `json:"hostId"`
+	BootID                   RandomID                   `json:"bootId"`
+	RestartEvidence          HostRestartEvidence        `json:"restartEvidence"`
+	AcceptedWorkOrderIDs     []RandomID                 `json:"acceptedWorkOrderIds"`
+	Sandboxes                []Sandbox                  `json:"sandboxes"`
+	ExecutionEpochs          []ExecutionEpoch           `json:"executionEpochs"`
+	SandboxInventory         []ObservedSandboxInventory `json:"sandboxInventory"`
+	FreeDiskBytes            uint64                     `json:"freeDiskBytes"`
+	FirstAvailableSequence   uint64                     `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64                     `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64                     `json:"lastAcknowledgedSequence"`
+	BaseImages               []ObservedBaseImage        `json:"baseImages"`
+	SandboxExercises         []ObservedSandboxExercise  `json:"sandboxExercises"`
 }
 
 func (ObservedSnapshot) messageTag() string { return "ObservedSnapshot" }
@@ -587,11 +609,27 @@ func validate(message Message) error {
 			return errors.New("Guest command output is not nonempty base64 data")
 		}
 	case ObservedSnapshot:
+		if err := validateHostRestartEvidence(value.BootID, value.RestartEvidence); err != nil {
+			return err
+		}
+		if value.SandboxInventory == nil {
+			return errors.New("ObservedSnapshot sandboxInventory must be an array")
+		}
 		if value.BaseImages == nil {
 			return errors.New("ObservedSnapshot baseImages must be an array")
 		}
 		if value.SandboxExercises == nil {
 			return errors.New("ObservedSnapshot sandboxExercises must be an array")
+		}
+		seenSandboxes := make(map[RandomID]struct{}, len(value.SandboxInventory))
+		for _, inventory := range value.SandboxInventory {
+			if _, duplicate := seenSandboxes[inventory.SandboxID]; duplicate {
+				return fmt.Errorf("ObservedSnapshot repeats Sandbox inventory %s", inventory.SandboxID)
+			}
+			seenSandboxes[inventory.SandboxID] = struct{}{}
+			if err := validateObservedSandboxInventory(inventory); err != nil {
+				return err
+			}
 		}
 		for _, image := range value.BaseImages {
 			if err := validateObservedBaseImage(image); err != nil {
@@ -609,6 +647,9 @@ func validate(message Message) error {
 			value.LastAcknowledgedSequence,
 		)
 	case DesiredState:
+		if value.Mode != "inventory" && value.Mode != "reconcile" {
+			return fmt.Errorf("unsupported DesiredState mode %q", value.Mode)
+		}
 		if value.BaseImageBuilds == nil {
 			return errors.New("DesiredState baseImageBuilds must be an array")
 		}
@@ -624,6 +665,12 @@ func validate(message Message) error {
 			if err := validateSandboxExerciseIntent(exercise); err != nil {
 				return err
 			}
+		}
+		if value.Mode == "inventory" && (value.Revision != 0 || len(value.AcceptedWorkOrders) != 0 ||
+			len(value.Sandboxes) != 0 || len(value.AgentRunIDs) != 0 || len(value.ExecutionEpochs) != 0 ||
+			len(value.Cancellations) != 0 || len(value.InputEnvelopeRefs) != 0 ||
+			len(value.BaseImageBuilds) != 0 || len(value.SandboxExercises) != 0) {
+			return errors.New("inventory DesiredState must use revision zero and contain no actionable intents")
 		}
 	case DialRequest:
 		if value.Port == 0 {
@@ -645,6 +692,66 @@ func validateSandboxExerciseIntent(exercise SandboxExerciseIntent) error {
 	}
 	if exercise.Resources.VCPUs == 0 || exercise.Resources.MemoryMiB == 0 || exercise.Resources.DiskGiB == 0 {
 		return errors.New("Sandbox exercise resources must be positive")
+	}
+	return nil
+}
+
+func validateHostRestartEvidence(currentBootID RandomID, evidence HostRestartEvidence) error {
+	switch evidence.Classification {
+	case "unknown":
+		if evidence.PreviousBootID != nil {
+			return errors.New("unknown Host restart evidence contains a previous boot ID")
+		}
+	case "same-host-boot":
+		if evidence.PreviousBootID == nil || *evidence.PreviousBootID != currentBootID {
+			return errors.New("same-boot Host restart evidence does not match the current boot ID")
+		}
+	case "clean-host-restart", "unclean-host-restart":
+		if evidence.PreviousBootID == nil || *evidence.PreviousBootID == currentBootID {
+			return errors.New("Host restart evidence lacks a distinct previous boot ID")
+		}
+	default:
+		return fmt.Errorf("unsupported Host restart classification %q", evidence.Classification)
+	}
+	return nil
+}
+
+func validateObservedSandboxInventory(inventory ObservedSandboxInventory) error {
+	switch inventory.DiskState {
+	case "present":
+		if inventory.DiskSizeBytes == nil || *inventory.DiskSizeBytes == 0 {
+			return errors.New("present Sandbox inventory disk requires a positive size")
+		}
+	case "missing":
+		if inventory.DiskSizeBytes != nil {
+			return errors.New("missing Sandbox inventory disk contains a size")
+		}
+	default:
+		return fmt.Errorf("unsupported Sandbox inventory disk state %q", inventory.DiskState)
+	}
+
+	switch inventory.RuntimeState {
+	case "absent":
+		if inventory.Process != nil || inventory.RuntimeReason != "runtime-state-absent" {
+			return errors.New("absent Sandbox runtime contains process evidence")
+		}
+	case "running":
+		if inventory.Process == nil || inventory.RuntimeReason != "process-identity-matched" {
+			return errors.New("running Sandbox runtime lacks matching process evidence")
+		}
+	case "stopped":
+		if inventory.Process == nil || (inventory.RuntimeReason != "process-absent" && inventory.RuntimeReason != "process-identity-mismatch") {
+			return errors.New("stopped Sandbox runtime lacks prior process evidence")
+		}
+	default:
+		return fmt.Errorf("unsupported Sandbox inventory runtime state %q", inventory.RuntimeState)
+	}
+	if inventory.Process != nil {
+		if inventory.Process.PID == 0 || inventory.Process.StartTimeTicks == 0 ||
+			!strings.HasPrefix(inventory.Process.ExecutablePath, "/") ||
+			strings.ContainsRune(inventory.Process.ExecutablePath, 0) || len(inventory.Process.ExecutablePath) > 4096 {
+			return errors.New("Sandbox inventory process identity is incomplete")
+		}
 	}
 	return nil
 }

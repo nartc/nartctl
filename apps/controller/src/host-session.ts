@@ -12,6 +12,7 @@ import type * as Socket from "effect/unstable/socket/Socket";
 
 import { BaseImageStore } from "./base-images.js";
 import { HostEnrollmentStore } from "./enrollment.js";
+import { HostResyncStore } from "./host-resync.js";
 import { SandboxExerciseStore } from "./sandbox-exercises.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 
@@ -83,8 +84,34 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		const authenticated = yield* Ref.make(Option.none<HostHello>());
 		const write = yield* socket.writer;
 		const images = yield* BaseImageStore;
+		const resyncs = yield* HostResyncStore;
 		const sandboxExercises = yield* SandboxExerciseStore;
-		const writeDesiredState = Effect.fn("Controller.writeDesiredState")(function* (
+		const synchronized = yield* Ref.make(false);
+		const currentTimestamp = Effect.fn("Controller.currentTimestamp")(function* () {
+			const now = yield* Clock.currentTimeMillis;
+			return yield* Schema.decodeUnknownEffect(Timestamp)(new Date(now).toISOString());
+		});
+		const writeInventoryRequest = Effect.fn("Controller.writeInventoryRequest")(function* () {
+			yield* write(
+				JSON.stringify(
+					DesiredState.make({
+						protocolVersion: PROTOCOL_VERSION,
+						incarnationId: controller.incarnationId,
+						mode: "inventory",
+						revision: 0,
+						acceptedWorkOrders: [],
+						sandboxes: [],
+						agentRunIds: [],
+						executionEpochs: [],
+						cancellations: [],
+						inputEnvelopeRefs: [],
+						baseImageBuilds: [],
+						sandboxExercises: [],
+					}),
+				),
+			);
+		});
+		const writeReconcileState = Effect.fn("Controller.writeReconcileState")(function* (
 			host: HostHello,
 		) {
 			const desired = yield* images.desiredForHost(host.hostId);
@@ -92,6 +119,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 			const message = DesiredState.make({
 				protocolVersion: PROTOCOL_VERSION,
 				incarnationId: controller.incarnationId,
+				mode: "reconcile",
 				revision: Math.max(desired.revision, exercises.revision),
 				acceptedWorkOrders: [],
 				sandboxes: [],
@@ -113,9 +141,16 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 						remoteAddress,
 						controller,
 					);
+					const now = yield* currentTimestamp();
+					yield* resyncs.begin(
+						session.hello.hostId,
+						session.hello.bootId,
+						controller.incarnationId,
+						now,
+					);
 					yield* write(JSON.stringify(session.response));
 					yield* Ref.set(authenticated, Option.some(session.hello));
-					return yield* writeDesiredState(session.hello);
+					return yield* writeInventoryRequest();
 				}
 				const message = yield* decodeProtocolMessage(encoded).pipe(
 					Effect.mapError((error) =>
@@ -138,17 +173,25 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 						detail: "ObservedSnapshot identity does not match authenticated HostHello",
 					});
 				}
-				const now = yield* Clock.currentTimeMillis;
-				const timestamp = yield* Schema.decodeUnknownEffect(Timestamp)(
-					new Date(now).toISOString(),
-				);
+				const timestamp = yield* currentTimestamp();
 				yield* images.observe(snapshot.hostId, snapshot.baseImages, timestamp);
 				yield* sandboxExercises.observe(
 					snapshot.hostId,
 					snapshot.sandboxExercises,
 					timestamp,
 				);
-				yield* writeDesiredState(current.value);
+				if (!(yield* Ref.get(synchronized))) {
+					yield* resyncs.complete(
+						snapshot.hostId,
+						snapshot.bootId,
+						controller.incarnationId,
+						snapshot.restartEvidence,
+						snapshot.sandboxInventory,
+						timestamp,
+					);
+					yield* Ref.set(synchronized, true);
+				}
+				yield* writeReconcileState(current.value);
 			}),
 		);
 	},

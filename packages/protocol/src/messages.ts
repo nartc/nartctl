@@ -27,7 +27,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -167,6 +167,68 @@ export class ObservedSandboxExercise extends Schema.Class<ObservedSandboxExercis
 	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
 }) {}
 
+const HostExecutablePath = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(4096)),
+	Schema.check(
+		Schema.isPattern(/^\/[^\0]*$/, { expected: "an absolute NUL-free executable path" }),
+	),
+);
+
+export class HostProcessIdentity extends Schema.Class<HostProcessIdentity>("HostProcessIdentity")({
+	pid: PositiveInteger,
+	startTimeTicks: PositiveInteger,
+	executablePath: HostExecutablePath,
+}) {}
+
+export class ObservedSandboxInventory extends Schema.Class<ObservedSandboxInventory>(
+	"ObservedSandboxInventory",
+)({
+	sandboxId: SandboxId,
+	diskState: Schema.Literals(["present", "missing"]),
+	diskSizeBytes: Schema.optionalKey(PositiveInteger),
+	runtimeState: Schema.Literals(["absent", "running", "stopped"]),
+	process: Schema.optionalKey(HostProcessIdentity),
+	runtimeReason: Schema.Literals([
+		"runtime-state-absent",
+		"process-identity-matched",
+		"process-absent",
+		"process-identity-mismatch",
+	]),
+}) {}
+
+const ObservedSandboxInventoryEvidence = ObservedSandboxInventory.check(
+	Schema.makeFilter(
+		(entry) => {
+			const diskIsConsistent =
+				(entry.diskState === "present" && entry.diskSizeBytes !== undefined) ||
+				(entry.diskState === "missing" && entry.diskSizeBytes === undefined);
+			const runtimeIsConsistent =
+				(entry.runtimeState === "absent" &&
+					entry.process === undefined &&
+					entry.runtimeReason === "runtime-state-absent") ||
+				(entry.runtimeState === "running" &&
+					entry.process !== undefined &&
+					entry.runtimeReason === "process-identity-matched") ||
+				(entry.runtimeState === "stopped" &&
+					entry.process !== undefined &&
+					(entry.runtimeReason === "process-absent" ||
+						entry.runtimeReason === "process-identity-mismatch"));
+			return diskIsConsistent && runtimeIsConsistent;
+		},
+		{ expected: "consistent Host-local Sandbox disk and runtime evidence" },
+	),
+);
+
+export class HostRestartEvidence extends Schema.Class<HostRestartEvidence>("HostRestartEvidence")({
+	classification: Schema.Literals([
+		"unknown",
+		"same-host-boot",
+		"clean-host-restart",
+		"unclean-host-restart",
+	]),
+	previousBootId: Schema.optionalKey(BootId),
+}) {}
+
 const isSuccessfulSandboxCommand = (command: SandboxCommandObservation): boolean =>
 	command.exitCode === 0 &&
 	command.signal === undefined &&
@@ -203,6 +265,7 @@ const ObservedSandboxExerciseEvidence = ObservedSandboxExercise.check(
 export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredState", {
 	protocolVersion: ProtocolVersion,
 	incarnationId: IncarnationId,
+	mode: Schema.Literals(["inventory", "reconcile"]),
 	revision: NonNegativeInteger,
 	acceptedWorkOrders: Schema.Array(WorkOrder),
 	sandboxes: Schema.Array(Sandbox),
@@ -214,14 +277,32 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	sandboxExercises: Schema.Array(SandboxExerciseIntent),
 }) {}
 
+const DesiredStateEnvelope = DesiredState.check(
+	Schema.makeFilter(
+		(desired) =>
+			desired.mode !== "inventory" ||
+			(desired.revision === 0 &&
+				desired.acceptedWorkOrders.length === 0 &&
+				desired.sandboxes.length === 0 &&
+				desired.agentRunIds.length === 0 &&
+				desired.executionEpochs.length === 0 &&
+				desired.cancellations.length === 0 &&
+				desired.inputEnvelopeRefs.length === 0 &&
+				desired.baseImageBuilds.length === 0 &&
+				desired.sandboxExercises.length === 0),
+		{ expected: "an inventory DesiredState with revision zero and no actionable intents" },
+	),
+);
+
 export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("ObservedSnapshot", {
 	protocolVersion: ProtocolVersion,
 	hostId: HostId,
 	bootId: BootId,
+	restartEvidence: HostRestartEvidence,
 	acceptedWorkOrderIds: Schema.Array(WorkOrderId),
 	sandboxes: Schema.Array(Sandbox),
 	executionEpochs: Schema.Array(ExecutionEpoch),
-	activeProcessIds: Schema.Array(PositiveInteger),
+	sandboxInventory: Schema.Array(ObservedSandboxInventoryEvidence),
 	freeDiskBytes: NonNegativeInteger,
 	firstAvailableSequence: NonNegativeInteger,
 	lastProducedSequence: NonNegativeInteger,
@@ -362,7 +443,7 @@ export class SshAgentOpen extends Schema.TaggedClass<SshAgentOpen>()("SshAgentOp
 export const ProtocolMessage = Schema.Union([
 	ControllerHello,
 	HostHello,
-	DesiredState,
+	DesiredStateEnvelope,
 	ObservedSnapshot,
 	GuestHello,
 	GuestCommandRequest,

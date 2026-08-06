@@ -1,0 +1,159 @@
+import { SqliteClient } from "@effect/sql-sqlite-node";
+import { assert, layer } from "@effect/vitest";
+import { BootId, HostId, IncarnationId, Timestamp } from "@nartctl/domain";
+import { HostRestartEvidence, ObservedSandboxInventory } from "@nartctl/protocol";
+import { Effect, Layer, Schema } from "effect";
+
+import {
+	EnrollHostInput,
+	HostEnrollmentStore,
+	HostEnrollmentStoreLive,
+} from "../src/enrollment.js";
+import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
+import { runControllerMigrations } from "../src/migrations.js";
+
+const hostId = Schema.decodeUnknownSync(HostId)("11111111-1111-4111-8111-111111111111");
+const firstBootId = Schema.decodeUnknownSync(BootId)("88888888-8888-4888-8888-888888888888");
+const secondBootId = Schema.decodeUnknownSync(BootId)("77777777-7777-4777-8777-777777777777");
+const firstIncarnationId = Schema.decodeUnknownSync(IncarnationId)(
+	"99999999-9999-4999-8999-999999999999",
+);
+const secondIncarnationId = Schema.decodeUnknownSync(IncarnationId)(
+	"66666666-6666-4666-8666-666666666666",
+);
+const at = (value: string) => Schema.decodeUnknownSync(Timestamp)(value);
+const unknownRestartEvidence = HostRestartEvidence.make({ classification: "unknown" });
+const uncleanRestartEvidence = HostRestartEvidence.make({
+	classification: "unclean-host-restart",
+	previousBootId: firstBootId,
+});
+const sandboxInventory = Schema.decodeUnknownSync(Schema.Array(ObservedSandboxInventory))([
+	{
+		sandboxId: "33333333-3333-4333-8333-333333333333",
+		diskState: "present",
+		diskSizeBytes: 4294967296,
+		runtimeState: "stopped",
+		process: {
+			pid: 108780,
+			startTimeTicks: 987654,
+			executablePath: "/usr/local/bin/firecracker",
+		},
+		runtimeReason: "process-absent",
+	},
+]);
+
+const sqlLayer = SqliteClient.layer({ filename: ":memory:" });
+const dataLayer = Layer.merge(
+	sqlLayer,
+	Layer.effectDiscard(runControllerMigrations).pipe(Layer.provide(sqlLayer)),
+);
+const testLayer = Layer.merge(
+	HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer)),
+	HostResyncStoreLive.pipe(Layer.provide(dataLayer)),
+);
+
+layer(testLayer)("Host resync state", (it) => {
+	it.effect("tracks Controller synchronization and detects a changed Host boot", () =>
+		Effect.gen(function* () {
+			const enrollments = yield* HostEnrollmentStore;
+			yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId,
+					name: "tower",
+					tailscaleNodeId: "ntj8rNnjLK11CNTRL",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				at("2026-08-06T10:00:00Z"),
+			);
+			const resyncs = yield* HostResyncStore;
+			const first = yield* resyncs.begin(
+				hostId,
+				firstBootId,
+				firstIncarnationId,
+				at("2026-08-06T10:01:00Z"),
+			);
+			assert.strictEqual(first.status, "awaiting-snapshot");
+			assert.isFalse(first.bootChanged);
+			assert.isUndefined(first.previousBootId);
+
+			const synchronized = yield* resyncs.complete(
+				hostId,
+				firstBootId,
+				firstIncarnationId,
+				unknownRestartEvidence,
+				sandboxInventory,
+				at("2026-08-06T10:01:01Z"),
+			);
+			assert.strictEqual(synchronized.status, "synchronized");
+			assert.strictEqual(synchronized.synchronizedAt, "2026-08-06T10:01:01Z");
+			assert.deepStrictEqual(synchronized.sandboxInventory, sandboxInventory);
+
+			const restartedController = yield* resyncs.begin(
+				hostId,
+				firstBootId,
+				secondIncarnationId,
+				at("2026-08-06T10:02:00Z"),
+			);
+			assert.strictEqual(restartedController.status, "awaiting-snapshot");
+			assert.strictEqual(restartedController.previousBootId, firstBootId);
+			assert.isFalse(restartedController.bootChanged);
+			assert.isUndefined(restartedController.synchronizedAt);
+			assert.deepStrictEqual(restartedController.sandboxInventory, sandboxInventory);
+
+			const restartedHost = yield* resyncs.begin(
+				hostId,
+				secondBootId,
+				secondIncarnationId,
+				at("2026-08-06T10:03:00Z"),
+			);
+			assert.strictEqual(restartedHost.previousBootId, firstBootId);
+			assert.strictEqual(restartedHost.currentBootId, secondBootId);
+			assert.isTrue(restartedHost.bootChanged);
+
+			const refreshed = yield* resyncs.complete(
+				hostId,
+				secondBootId,
+				secondIncarnationId,
+				uncleanRestartEvidence,
+				[],
+				at("2026-08-06T10:03:01Z"),
+			);
+			assert.strictEqual(refreshed.status, "synchronized");
+			assert.deepStrictEqual(refreshed.restartEvidence, uncleanRestartEvidence);
+			assert.lengthOf(refreshed.sandboxInventory, 0);
+		}),
+	);
+
+	it.effect("rejects completion from a different session identity", () =>
+		Effect.gen(function* () {
+			const enrollments = yield* HostEnrollmentStore;
+			yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId,
+					name: "tower",
+					tailscaleNodeId: "ntj8rNnjLK11CNTRL",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				at("2026-08-06T11:00:00Z"),
+			);
+			const resyncs = yield* HostResyncStore;
+			yield* resyncs.begin(
+				hostId,
+				firstBootId,
+				firstIncarnationId,
+				at("2026-08-06T11:01:00Z"),
+			);
+			const error = yield* resyncs
+				.complete(
+					hostId,
+					secondBootId,
+					firstIncarnationId,
+					unknownRestartEvidence,
+					[],
+					at("2026-08-06T11:01:01Z"),
+				)
+				.pipe(Effect.flip);
+			assert.strictEqual(error._tag, "HostResyncConflict");
+		}),
+	);
+});

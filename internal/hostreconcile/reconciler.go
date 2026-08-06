@@ -18,13 +18,18 @@ type SandboxExerciseService interface {
 	Exercise(context.Context, protocol.SandboxExerciseIntent) (protocol.ObservedSandboxExercise, error)
 }
 
+type SandboxInventory interface {
+	Collect(context.Context) ([]protocol.ObservedSandboxInventory, error)
+}
+
 type Reconciler struct {
 	BaseImages       BaseImageReconciler
 	SandboxExercises SandboxExerciseService
+	SandboxInventory SandboxInventory
 }
 
 func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.DesiredState) (protocol.ObservedSnapshot, error) {
-	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil {
+	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil || reconciler.SandboxInventory == nil {
 		return protocol.ObservedSnapshot{}, errors.New("Host reconciler dependencies are incomplete")
 	}
 	baseDesired := desired
@@ -47,5 +52,9 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 		observed = append(observed, observation)
 	}
 	snapshot.SandboxExercises = observed
+	snapshot.SandboxInventory, err = reconciler.SandboxInventory.Collect(ctx)
+	if err != nil {
+		return protocol.ObservedSnapshot{}, fmt.Errorf("collect Host Sandbox inventory: %w", err)
+	}
 	return snapshot, nil
 }

@@ -695,6 +695,41 @@ JSON plus fixtures is inadequate. Dashboard-only APIs may use Effect-native
 typed clients, but Host/Guest protocols cannot depend on TypeScript-only runtime
 metadata.
 
+Protocol version 4 makes the Controller restart boundary explicit. Every
+authenticated Host session begins with an `inventory` DesiredState using
+revision zero and no actionable intents. The Controller records the current and
+previous Host boot IDs, whether the boot changed, and an `awaiting-snapshot`
+state in SQLite. Only after it validates and stores the matching
+ObservedSnapshot does it mark that session `synchronized` and emit a
+`reconcile` DesiredState containing pending work. This initial snapshot barrier
+is the first recovery increment.
+
+The next increment adds a read-only Host-local Sandbox inventory to that
+snapshot. The Host deterministically scans the union of
+`<dataDir>/sandboxes/<sandboxId>` and
+`<dataDir>/runtime/sandboxes/<sandboxId>`, reports standalone `disk.raw`
+presence/size, and asks the Firecracker runtime to verify its persisted
+PID/start-time/executable identity. The Controller replaces the accepted rows
+in SQLite in the same transaction that marks the session synchronized. A new
+connection keeps the last accepted inventory visible while its replacement is
+awaiting validation. Unknown local names, non-regular disks, corrupt runtime
+state, inconsistent process evidence, and duplicate IDs fail closed. This
+increment does not adopt, boot, stop, or delete local state; accepted-work and
+execution-epoch import, restore classification, VMM adoption, and disk cold-boot
+recovery build on this evidence later.
+
+The Host also maintains `<dataDir>/host-lifecycle.json` as a strict, bounded,
+owner-only, atomically replaced lifecycle marker. It contains schema version 1,
+the kernel boot ID, a random service-session ID, and a `running | clean` phase.
+Only the session that still owns both IDs may mark itself clean after an orderly
+service exit; internal failures and abrupt termination leave the marker
+running. The next Host session reports `unknown`, `same-host-boot`,
+`clean-host-restart`, or `unclean-host-restart` plus the prior boot ID when
+known. TypeScript and Go decoders reject classifications inconsistent with the
+current snapshot boot ID. The Controller stores the accepted restart evidence
+in the same resync transaction as the Sandbox inventory. This classifies the
+recovery boundary only; it does not authorize adoption, boot, stop, or delete.
+
 The Firecracker Guest initiates a vsock connection to Host CID 2. Firecracker
 maps that connection to `<uds_path>_<port>`, where the Host listener already
 exists with owner-only permissions before VM start. The Guest sends

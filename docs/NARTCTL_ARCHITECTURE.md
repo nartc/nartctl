@@ -2145,15 +2145,33 @@ full resync boundary.
 3. Host authenticates by its enrolled Tailscale stable node/device ID and sends its Host
    boot ID, first available/last produced/last acknowledged event sequences,
    complete local Sandbox/run/accepted-work inventory, and dependency readiness.
+   The current Phase 1 inventory increment scans the union of Host-local Sandbox
+   disk and Firecracker runtime directories. For every recognized Sandbox ID it
+   reports standalone-disk presence and size plus `absent | running | stopped`
+   runtime state, persisted PID/start-time/executable identity, and whether that
+   identity still matches. Invalid directory names, irregular disks, corrupt
+   runtime metadata, and duplicate IDs block synchronization rather than being
+   ignored. Collection is read-only: it does not adopt, boot, stop, or delete a
+   VM or disk.
 4. On a new Controller incarnation, Controller and Host complete this full
    desired/observed exchange before any destroy, retry, or superseding launch.
    Controller state is never assumed newer merely because it came from SQLite.
    A Host-minted recovery epoch is adopted when its accepted attempt remains
    current; if Controller state proves the attempt was explicitly superseded,
    the Host fences that epoch and preserves its disk for inspection.
-5. A changed Host boot ID proves old VM processes are gone. A missing clean
-   shutdown marker classifies the event as `unclean-restart`—power loss or crash
-   suspected, not falsely known.
+5. A changed Host boot ID proves old VM processes are gone. The Host also keeps
+   a schema-versioned lifecycle marker at `<dataDir>/host-lifecycle.json`. At
+   service start it strictly reads the prior boot ID, random service-session ID,
+   and `running | clean` phase, then atomically publishes a new `running`
+   session. A graceful shutdown may publish `clean` only while its random
+   session ID still owns the marker. Corrupt or incompatible markers block Host
+   startup rather than being replaced. The initial observation is `unknown`; a
+   service restart during the same kernel boot is `same-host-boot`; a changed
+   boot after `clean` is `clean-host-restart`; and a changed boot after
+   `running` is `unclean-host-restart`—power loss or crash suspected, not
+   falsely known. The kernel boot ID remains the proof that old VM processes
+   died; the lifecycle marker only classifies how the previous Host session
+   ended.
 6. Parked Sandboxes remain parked and keep compatible snapshots.
 7. Desired-running Sandboxes with existing disks enter `recovering` and cold
    boot.
@@ -2693,13 +2711,15 @@ HostHello
     lastAcknowledgedSequence
 
 DesiredState
-    Controller incarnation ID, revision, accepted WorkOrders, Sandbox desired
-    states, AgentRun intents, current execution epochs/fencing tokens,
-    cancellations, input-envelope references
+    Controller incarnation ID, mode (`inventory` or `reconcile`), revision,
+    accepted WorkOrders, Sandbox desired states, AgentRun intents, current
+    execution epochs/fencing tokens, cancellations, input-envelope references
 
 ObservedSnapshot
-    complete accepted-work/local inventory, processes, disks,
-    lifecycle/readiness, attempts/execution epochs/fencing tokens, capacity
+    complete accepted-work/local inventory, structured Host-local Sandbox disk
+    and PID-reuse-safe process evidence, Host restart classification and prior
+    boot ID when known, lifecycle/readiness,
+    attempts/execution epochs/fencing tokens, capacity
 
 GuestHello
     Sandbox ID, Guest boot ID, protocolVersion, agentVersion,
@@ -2734,8 +2754,16 @@ SshAgentOpen
     bounded agent-protocol stream ID
 ```
 
-Controller desired state is revisioned within a process incarnation. A changed
-incarnation requires full resync before destructive reconciliation. Host
+Controller desired state is revisioned within a process incarnation. An
+`inventory` message has revision zero and no actionable intents; it requests a
+complete observed snapshot without authorizing mutation. A `reconcile` message
+may carry actionable desired state only after the Controller has accepted the
+matching Host/boot snapshot. A changed incarnation requires this full resync
+before destructive reconciliation. The Controller transactionally replaces its
+last accepted Host-local Sandbox inventory only when the snapshot boot and
+incarnation match the active session. A snapshot currently records disk and
+Firecracker runtime evidence; accepted WorkOrder/attempt import, VMM adoption,
+and disk cold-boot decisions remain later recovery increments. Host
 operations and input intents are idempotent. Host events are sequenced,
 acknowledged, and honest about retained-history gaps. Execution epochs are
 fenced, and a superseded local harness is terminated on reconnect. Guest protocol

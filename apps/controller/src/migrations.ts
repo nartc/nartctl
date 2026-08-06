@@ -20,6 +20,10 @@ export const controllerMigrations = SqliteMigrator.fromRecord({
 	"4_base_image_build_index": loadMigration("0004_base_image_build_index"),
 	"5_host_desired_revisions": loadMigration("0005_host_desired_revisions"),
 	"6_sandbox_exercises": loadMigration("0006_sandbox_exercises"),
+	"7_host_resync_state": loadMigration("0007_host_resync_state"),
+	"8_host_sandbox_inventory": loadMigration("0008_host_sandbox_inventory"),
+	"9_host_restart_evidence": loadMigration("0009_host_restart_evidence"),
+	"10_host_restart_classification": loadMigration("0010_host_restart_classification"),
 });
 
 export const runControllerMigrations = SqliteMigrator.run({

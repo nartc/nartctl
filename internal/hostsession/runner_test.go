@@ -115,6 +115,7 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 		desired := protocol.DesiredState{
 			Tag: "DesiredState", ProtocolVersion: protocol.Version,
 			IncarnationID: "99999999-9999-4999-8999-999999999999", Revision: 7,
+			Mode:               "reconcile",
 			AcceptedWorkOrders: []protocol.WorkOrder{}, Sandboxes: []protocol.Sandbox{},
 			AgentRunIDs: []protocol.RandomID{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
 			Cancellations: []protocol.RandomID{}, InputEnvelopeRefs: []string{},
@@ -177,8 +178,9 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 			return protocol.ObservedSnapshot{
 				Tag: "ObservedSnapshot", ProtocolVersion: protocol.Version,
 				HostID: hello.HostID, BootID: hello.BootID,
+				RestartEvidence:      protocol.HostRestartEvidence{Classification: "unknown"},
 				AcceptedWorkOrderIDs: []protocol.RandomID{}, Sandboxes: []protocol.Sandbox{},
-				ExecutionEpochs: []protocol.ExecutionEpoch{}, ActiveProcessIDs: []uint64{},
+				ExecutionEpochs: []protocol.ExecutionEpoch{}, SandboxInventory: []protocol.ObservedSandboxInventory{},
 				FreeDiskBytes: 1024, BaseImages: []protocol.ObservedBaseImage{{
 					BuildID:               desired.BaseImageBuilds[0].BuildID,
 					EnvironmentRevisionID: desired.BaseImageBuilds[0].EnvironmentRevisionID,

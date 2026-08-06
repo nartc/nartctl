@@ -32,7 +32,8 @@ func TestReconcilerBuildsDesiredBaseImage(t *testing.T) {
 	}}
 	reconciler := Reconciler{
 		HostID: "11111111-1111-4111-8111-111111111111", BootID: "88888888-8888-4888-8888-888888888888",
-		Platform: "linux-amd64-firecracker-v1", DataDirectory: t.TempDir(),
+		RestartEvidence: protocol.HostRestartEvidence{Classification: "unknown"},
+		Platform:        "linux-amd64-firecracker-v1", DataDirectory: t.TempDir(),
 		GuestCommit: strings.Repeat("c", 40), GuestProtocol: 1, Builder: build,
 	}
 	desired := desiredBaseImageFixture()
@@ -57,7 +58,8 @@ func TestReconcilerReportsBoundedBuildFailure(t *testing.T) {
 	build := &fakeBuildService{err: errors.New(strings.Repeat("failure", 1024))}
 	reconciler := Reconciler{
 		HostID: "11111111-1111-4111-8111-111111111111", BootID: "88888888-8888-4888-8888-888888888888",
-		Platform: "linux-amd64-firecracker-v1", DataDirectory: t.TempDir(),
+		RestartEvidence: protocol.HostRestartEvidence{Classification: "unknown"},
+		Platform:        "linux-amd64-firecracker-v1", DataDirectory: t.TempDir(),
 		GuestCommit: strings.Repeat("c", 40), GuestProtocol: 1, Builder: build,
 	}
 	observed, err := reconciler.Reconcile(context.Background(), desiredBaseImageFixture())
@@ -77,6 +79,7 @@ func desiredBaseImageFixture() protocol.DesiredState {
 	return protocol.DesiredState{
 		Tag: "DesiredState", ProtocolVersion: protocol.Version,
 		IncarnationID: "99999999-9999-4999-8999-999999999999", Revision: 1,
+		Mode:               "reconcile",
 		AcceptedWorkOrders: []protocol.WorkOrder{}, Sandboxes: []protocol.Sandbox{},
 		AgentRunIDs: []protocol.RandomID{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
 		Cancellations: []protocol.RandomID{}, InputEnvelopeRefs: []string{},
