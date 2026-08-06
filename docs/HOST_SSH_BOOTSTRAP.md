@@ -1090,6 +1090,27 @@ its owner-only terminal result remains under
 Controller must return the same recorded result after restart without asking
 Tower to run it again.
 
+The first live `v0.5.0` exercise reached the real Firecracker/Guest command
+boundary but correctly failed its cold-boot check. Exercise
+`51953a63-e060-4b1c-ba88-26d5b076e7e6` used base-image build
+`4adde489-f73c-4917-80a2-a5033ea77da6`, base-image ID
+`745d5205d646b9ae46410500f1b115ec4704be4e17c5649fdbf6aeba56841bbe`,
+and disk digest
+`sha256:4ed2158d9589ae7280e426a2e030c7bec1cf60b5cf91e374442204f7726df89d`.
+Boot one reported the marker write successfully, but the fixed command did not
+flush the file-backed filesystem before the Host stopped Firecracker. The cold
+boot therefore returned `cat: /workspace/.nartctl-cold-boot-proof: No such file
+or directory`. This is retained as a terminal failed result; it is not retried
+or overwritten.
+
+The `v0.5.1` retry adds `/usr/bin/sync -f
+/workspace/.nartctl-cold-boot-proof` between the fixed write and readback. The
+Host may stop boot one only after that barrier succeeds. Register Environment
+revision 5 from `deploy/environments/debian-13-slim-v0.5.1.json`, build a fresh
+matching base image, and create a new exercise ID. Acceptance remains the same,
+plus the first command observation must prove the durability-barrier command
+completed successfully.
+
 Deleting a shared cached base image is not part of this operator action. The
 separate prepared-source deletion proof remains the next explicit Phase 1
 storage-lifetime gate once prepared-image lifecycle and pruning exist; nartctl

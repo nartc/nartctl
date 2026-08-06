@@ -1139,11 +1139,13 @@ a generic Host lifecycle or command endpoint. The Controller refers to a
 successful base-image build, supplies generated Sandbox and Template-revision
 IDs, and persists the terminal result. Tower revalidates and clones that exact
 base disk, boots the release-pinned kernel, authenticates the Guest, executes one
-fixed marker-write command, stops, cold boots the same disk, authenticates a
-different Guest boot ID, executes the fixed marker-read command, and destroys
-the private runtime and disk. Host and Controller both reject changed terminal
-replay. This proves the real lifecycle seam while keeping physical-Host process
-execution unavailable to the owner API.
+fixed marker-write command, explicitly flushes the marker's backing filesystem,
+stops, cold boots the same disk, authenticates a different Guest boot ID,
+executes the fixed marker-read command, and destroys the private runtime and
+disk. The Host must not treat a successful write response as permission to stop
+the VM until that durability barrier succeeds. Host and Controller both reject
+changed terminal replay. This proves the real lifecycle seam while keeping
+physical-Host process execution unavailable to the owner API.
 
 `ImageDiskBackend.clone` must produce a standalone writable Sandbox disk. It may
 use a full copy or a filesystem reflink/clone whose lifetime is independent of

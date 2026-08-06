@@ -28,6 +28,7 @@ func (resolver *fakeImageResolver) Resolve(context.Context, protocol.SandboxExer
 
 type fakeMachine struct {
 	boots        []bool
+	commands     []guest.Command
 	destroys     int
 	diskContents []byte
 }
@@ -37,9 +38,10 @@ func (machine *fakeMachine) BootAndRun(
 	spec runner.SandboxSpec,
 	cold bool,
 	_ BootExpectation,
-	_ guest.Command,
+	command guest.Command,
 ) (BootEvidence, error) {
 	machine.boots = append(machine.boots, cold)
+	machine.commands = append(machine.commands, command)
 	if cold {
 		contents, err := os.ReadFile(spec.DiskPath)
 		if err != nil {
@@ -50,8 +52,10 @@ func (machine *fakeMachine) BootAndRun(
 		}
 	} else {
 		machine.diskContents = []byte("standalone disk changed by first boot")
-		if err := os.WriteFile(spec.DiskPath, machine.diskContents, 0o600); err != nil {
-			return BootEvidence{}, err
+		if len(command.Argv) == 3 && strings.Contains(command.Argv[2], "/usr/bin/sync -f "+proofPath) {
+			if err := os.WriteFile(spec.DiskPath, machine.diskContents, 0o600); err != nil {
+				return BootEvidence{}, err
+			}
 		}
 	}
 	bootID := protocol.RandomID("88888888-8888-4888-8888-888888888888")
@@ -88,6 +92,10 @@ func TestServiceRunsAndPersistsStandaloneColdBootProof(t *testing.T) {
 	}
 	if !reflect.DeepEqual(machine.boots, []bool{false, true}) {
 		t.Fatalf("unexpected boot sequence: %+v", machine.boots)
+	}
+	if len(machine.commands) != 2 || len(machine.commands[0].Argv) != 3 ||
+		!strings.Contains(machine.commands[0].Argv[2], "/usr/bin/sync -f "+proofPath) {
+		t.Fatalf("first-boot proof does not include its durability barrier: %+v", machine.commands)
 	}
 	if machine.destroys != 4 {
 		t.Fatalf("unexpected destroy count %d", machine.destroys)
@@ -153,7 +161,7 @@ func makeServiceFixture(t *testing.T) (Service, *fakeImageResolver, *fakeMachine
 	machine := &fakeMachine{}
 	service := Service{
 		DataDirectory: root, KernelImagePath: kernelPath,
-		Installed: InstalledIdentity{Version: "v0.5.0", Commit: strings.Repeat("a", 40), ProtocolVersion: protocol.Version},
+		Installed: InstalledIdentity{Version: "v0.5.1", Commit: strings.Repeat("a", 40), ProtocolVersion: protocol.Version},
 		Capacity:  ledger, Images: images, Disks: runner.FileImageDiskBackend{}, Machine: machine,
 	}
 	digest := protocol.Sha256Digest("sha256:" + strings.Repeat("b", 64))
@@ -163,7 +171,7 @@ func makeServiceFixture(t *testing.T) (Service, *fakeImageResolver, *fakeMachine
 		Platform:                     "linux-amd64-firecracker-v1",
 		PreparedImageRevision:        "20202020-2020-4020-8020-202020202020",
 		ConfiguredTemplateRevisionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-		GuestVersion:                 "v0.5.0",
+		GuestVersion:                 "v0.5.1",
 		Resources:                    protocol.ResourceRequest{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4},
 	}
 	return service, images, machine, ledger, intent

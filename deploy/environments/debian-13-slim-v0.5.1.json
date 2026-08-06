@@ -1,0 +1,15 @@
+{
+	"environmentId": "0e437513-adaa-4274-8b6d-2568f3eb0d3e",
+	"revisionId": "f6e7df9c-34cb-4cb1-a89c-782b38735d6b",
+	"revision": 5,
+	"name": "debian-13-slim",
+	"variants": [
+		{
+			"platform": "linux-amd64-firecracker-v1",
+			"baseImageSource": "docker.io/library/debian",
+			"baseImageDigest": "sha256:32ccbb2ff8fdcb839bbe9c03c33e4e962b51fe8859249f821638d674b0b88d66",
+			"guestVersion": "v0.5.1",
+			"preparation": []
+		}
+	]
+}

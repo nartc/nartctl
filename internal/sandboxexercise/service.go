@@ -223,7 +223,10 @@ func (service Service) resultPath(exerciseID protocol.RandomID) (string, error) 
 
 func proofWriteCommand() guest.Command {
 	return guest.Command{
-		Argv:             []string{"/bin/sh", "-c", "printf 'nartctl-cold-boot-proof\\n' > " + proofPath + " && cat " + proofPath},
+		Argv: []string{"/bin/sh", "-c",
+			"printf 'nartctl-cold-boot-proof\\n' > " + proofPath +
+				" && /usr/bin/sync -f " + proofPath +
+				" && cat " + proofPath},
 		WorkingDirectory: "/workspace", Environment: map[string]string{},
 		Timeout: 30 * time.Second, MaxOutputBytes: 64 * 1024,
 	}

@@ -588,9 +588,11 @@ revalidates the retained manifest and full disk digest, reserves capacity, and
 clones a standalone writable disk before starting Firecracker.
 
 The Host then runs one fixed repository-owned proof: boot, authenticate the
-Guest handshake, write a marker under `/workspace`, stop Firecracker, cold boot
-the same writable disk, authenticate a different Guest boot ID, read the marker,
-and destroy the VM and disk. Only bounded terminal evidence is returned. The
+Guest handshake, write a marker under `/workspace`, explicitly flush the
+marker's backing filesystem, stop Firecracker, cold boot the same writable disk,
+authenticate a different Guest boot ID, read the marker, and destroy the VM and
+disk. A successful write response without that durability barrier is not enough
+to stop the first VM. Only bounded terminal evidence is returned. The
 Host persists the exact terminal observation before reporting it, and the
 Controller records it transactionally; identical replay is idempotent while a
 changed result fails closed. This slice deliberately adds no general physical
