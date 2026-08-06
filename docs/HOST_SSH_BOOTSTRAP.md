@@ -1111,6 +1111,45 @@ matching base image, and create a new exercise ID. Acceptance remains the same,
 plus the first command observation must prove the durability-barrier command
 completed successfully.
 
+#### Successful Phase 1 Firecracker lifecycle checkpoint (`v0.5.1`)
+
+Release `v0.5.1` at commit
+`b1e26e75598885b327d069d2d4301e286a1842de` was installed on M5 and Tower.
+Tower started Host PID `108780` with protocol 3, builder image
+`sha256:8943d7882e760241bc70b4ed5392e7f558caf5460b7bf088e395e84f81df4e26`,
+and no install warnings. Environment revision 5
+`f6e7df9c-34cb-4cb1-a89c-782b38735d6b` produced uncached base-image build
+`67b469ae-f93e-4ed6-ad15-2cc9b39bb02c`, base-image ID
+`c15ff327bef9de6c0296fee1d206df3aea666542172bfb41b0910b44f83364ee`,
+and disk digest
+`sha256:ac0ec72bfe234438f0be4f3724084ac59511d5a2e9b5ac5c4684f2452f88618a`.
+
+Exercise `9354cbc3-a8df-42f3-8d67-fa79c21068ae` completed successfully. Its
+first Guest boot ID was `45b9c716-d370-47b1-872a-7e7b1b29b892`; its cold-boot
+Guest ID was `c37b66e9-24b7-4586-a5ba-2f14a6add2b6`. Both fixed commands exited
+zero without timeout or truncation, and both returned the base64 encoding of
+`nartctl-cold-boot-proof\n`. After completion, Tower had no Firecracker process
+and neither the writable-disk nor runtime directory remained.
+
+The owner-only Host result remained a `0600` `nartctl:nartctl` file of 1,109
+bytes with SHA-256
+`a81ceefb284b02d98c4ce66bb391bd110e9073589267238102c51372859c63ba` and
+mtime epoch `1785984178`. Restarting the Controller under incarnation
+`ec127252-cc01-4aa8-96af-3e1ca292ee2d` returned the identical terminal record;
+the Host file digest and mtime did not change, no Firecracker process appeared,
+and Tower authenticated to the new Controller incarnation. This satisfies the
+Phase 1 create, Guest command, durable-disk cold boot, second command, destroy,
+and Controller-replay acceptance boundary.
+
+During a running exercise, Firecracker stdout, stderr, and the Guest serial
+console are appended to
+`/var/lib/nartctl/runtime/sandboxes/<exercise-id>/console.log`. The current
+successful and failed terminal cleanup removes that runtime directory, so
+completed exercises retain only the Host journal, bounded command observations,
+and terminal result. Post-completion VM-console inspection requires a separate
+bounded, owner-only log-retention feature; it must not weaken runtime cleanup or
+turn the exercise into a general Host command surface.
+
 Deleting a shared cached base image is not part of this operator action. The
 separate prepared-source deletion proof remains the next explicit Phase 1
 storage-lifetime gate once prepared-image lifecycle and pruning exist; nartctl
