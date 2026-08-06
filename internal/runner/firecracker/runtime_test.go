@@ -11,10 +11,16 @@ import (
 	"github.com/nartc/nartctl/internal/runner"
 )
 
+const (
+	firstHostBootID  = "11111111-1111-4111-8111-111111111111"
+	secondHostBootID = "22222222-2222-4222-8222-222222222222"
+)
+
 type fakeProcessManager struct {
 	starts     []ProcessStart
 	identities []runner.ProcessIdentity
 	statuses   map[int]ProcessStatus
+	inspects   []runner.ProcessIdentity
 	stops      []runner.ProcessIdentity
 }
 
@@ -31,6 +37,7 @@ func (manager *fakeProcessManager) Start(_ context.Context, input ProcessStart) 
 }
 
 func (manager *fakeProcessManager) Inspect(_ context.Context, identity runner.ProcessIdentity) (ProcessStatus, error) {
+	manager.inspects = append(manager.inspects, identity)
 	status, ok := manager.statuses[identity.PID]
 	if !ok {
 		return ProcessAbsent, nil
@@ -86,6 +93,7 @@ func newRuntimeFixture(t *testing.T) runtimeFixture {
 	runtime, err := New(Options{
 		FirecrackerPath: "/usr/local/bin/firecracker",
 		StateDir:        filepath.Join(root, "runtime"),
+		BootID:          firstHostBootID,
 		Processes:       processes,
 		API:             api,
 		Sockets:         immediateSocketWaiter{},
@@ -134,6 +142,153 @@ func TestRuntimeCreatePersistsIdentityAndConfiguresFirecracker(t *testing.T) {
 	}
 	if observed.State != runner.RuntimeRunning || observed.Reason != "process-identity-matched" {
 		t.Fatalf("observed = %#v", observed)
+	}
+	state, err := fixture.runtime.readState(fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SchemaVersion != 2 || state.BootID != firstHostBootID {
+		t.Fatalf("persisted runtime state = %#v", state)
+	}
+}
+
+func TestRuntimeUsesHostBootIdentityToFenceStaleProcessState(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	created, err := fixture.runtime.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          secondHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	observed, err := restarted.Observe(context.Background(), fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.State != runner.RuntimeStopped || observed.Reason != "process-identity-mismatch" ||
+		observed.Process == nil || observed.Process.PID != created.Process.PID {
+		t.Fatalf("cross-boot observation = %#v", observed)
+	}
+	if len(fixture.processes.inspects) != 0 {
+		t.Fatalf("cross-boot observation inspected stale process identity: %#v", fixture.processes.inspects)
+	}
+
+	coldBooted, err := restarted.ColdBoot(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if coldBooted.Process == nil || coldBooted.Process.PID == created.Process.PID {
+		t.Fatalf("cross-boot cold boot = %#v", coldBooted)
+	}
+	if len(fixture.processes.inspects) != 0 {
+		t.Fatalf("cross-boot cold boot inspected stale process identity: %#v", fixture.processes.inspects)
+	}
+	state, err := restarted.readState(fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.BootID != secondHostBootID {
+		t.Fatalf("cold-booted runtime retained Host boot ID %s", state.BootID)
+	}
+}
+
+func TestRuntimeAdoptsAMatchingProcessAfterASameBootServiceRestart(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	created, err := fixture.runtime.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          firstHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	observed, err := restarted.Observe(context.Background(), fixture.spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.State != runner.RuntimeRunning || observed.Reason != "process-identity-matched" ||
+		observed.Process == nil || observed.Process.PID != created.Process.PID {
+		t.Fatalf("same-boot observation = %#v", observed)
+	}
+	if len(fixture.processes.inspects) != 1 || fixture.processes.inspects[0] != *created.Process {
+		t.Fatalf("same-boot adoption inspected %#v", fixture.processes.inspects)
+	}
+}
+
+func TestRuntimeDoesNotSignalAProcessRecordedByAnEarlierHostBoot(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	if _, err := fixture.runtime.Create(context.Background(), fixture.spec); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          secondHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.Destroy(context.Background(), fixture.spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.processes.inspects) != 0 || len(fixture.processes.stops) != 0 {
+		t.Fatalf("cross-boot destroy touched stale process identity: inspects=%#v stops=%#v", fixture.processes.inspects, fixture.processes.stops)
+	}
+	if _, err := os.Stat(restarted.paths(fixture.spec.ID).dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cross-boot destroy retained runtime state: %v", err)
+	}
+}
+
+func TestRuntimeRejectsStateWithoutTheHostBootFence(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	paths := fixture.runtime.paths(fixture.spec.ID)
+	if err := os.MkdirAll(paths.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := persistedState{
+		SchemaVersion: 1,
+		Spec:          fixture.spec,
+		Process: runner.ProcessIdentity{
+			PID: 1001, StartTimeTicks: 2001, ExecutablePath: fixture.runtime.firecrackerPath,
+		},
+		Phase: "running",
+	}
+	if err := fixture.runtime.writeState(paths.state, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.runtime.Observe(context.Background(), fixture.spec.ID); err == nil {
+		t.Fatal("runtime state without a Host boot fence was accepted")
+	}
+	if _, err := os.Stat(paths.state); err != nil {
+		t.Fatalf("invalid runtime evidence was changed: %v", err)
 	}
 }
 

@@ -658,9 +658,16 @@ later hardening step behind the same interface. VM creation sends the complete
 boot source, writable root drive, vsock device, machine configuration, and
 `InstanceStart` action before reporting `running`. Host runtime state lives
 under `<dataDir>/runtime/sandboxes/<sandbox-id>/` and includes the exact boot
-spec plus PID, Linux process start-time ticks, and resolved executable path.
-Observation and termination require all three process-identity values to match,
-so PID reuse cannot cause adoption or signalling of an unrelated process.
+spec, the creating Host kernel boot ID, plus PID, Linux process start-time
+ticks, and resolved executable path. Runtime-state schema version 2 requires
+that boot fence and a completed `running` phase; older, partial, corrupt, or
+incompatible state fails closed without mutation. Within the same Host boot,
+observation and termination require all three process-identity values to match,
+so PID reuse cannot cause adoption or signalling of an unrelated process. A
+different Host boot proves the recorded VMM died: observation reports the
+runtime stopped without inspecting the stale PID, cold boot may replace only
+the runtime-owned control files while retaining the writable disk, and destroy
+removes those control files without signalling the recorded process identity.
 
 The runtime owns its API socket, Firecracker-vsock base path, console log, and
 process-state record. `destroy` removes those runtime files but deliberately

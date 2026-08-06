@@ -61,6 +61,7 @@ type SocketWaiter interface {
 type Options struct {
 	FirecrackerPath string
 	StateDir        string
+	BootID          protocol.RandomID
 	Processes       ProcessManager
 	API             APIClient
 	Sockets         SocketWaiter
@@ -69,6 +70,7 @@ type Options struct {
 type Runtime struct {
 	firecrackerPath string
 	stateDir        string
+	bootID          protocol.RandomID
 	processes       ProcessManager
 	api             APIClient
 	sockets         SocketWaiter
@@ -76,6 +78,7 @@ type Runtime struct {
 
 type persistedState struct {
 	SchemaVersion int                    `json:"schemaVersion"`
+	BootID        protocol.RandomID      `json:"bootId"`
 	Spec          runner.SandboxSpec     `json:"spec"`
 	Process       runner.ProcessIdentity `json:"process"`
 	Phase         string                 `json:"phase"`
@@ -140,6 +143,9 @@ func New(options Options) (*Runtime, error) {
 	if !filepath.IsAbs(options.StateDir) {
 		return nil, errors.New("Firecracker state directory must be absolute")
 	}
+	if err := validateRandomID("Host boot ID", options.BootID); err != nil {
+		return nil, err
+	}
 	longestSocket := filepath.Join(options.StateDir, "sandboxes", strings.Repeat("x", 36), "guest.vsock_4294967295")
 	if len([]byte(longestSocket)) > 107 {
 		return nil, fmt.Errorf("Firecracker state directory makes Guest socket paths exceed 107 bytes: %s", options.StateDir)
@@ -156,6 +162,7 @@ func New(options Options) (*Runtime, error) {
 	return &Runtime{
 		firecrackerPath: filepath.Clean(options.FirecrackerPath),
 		stateDir:        filepath.Clean(options.StateDir),
+		bootID:          options.BootID,
 		processes:       options.Processes,
 		api:             options.API,
 		sockets:         options.Sockets,
@@ -186,6 +193,15 @@ func (runtime *Runtime) Observe(ctx context.Context, sandboxID string) (runner.O
 	if err != nil {
 		return runner.Observation{}, err
 	}
+	if state.BootID != runtime.bootID {
+		process := state.Process
+		return runner.Observation{
+			SandboxID: sandboxID,
+			State:     runner.RuntimeStopped,
+			Process:   &process,
+			Reason:    "process-identity-mismatch",
+		}, nil
+	}
 	status, err := runtime.processes.Inspect(ctx, state.Process)
 	if err != nil {
 		return runner.Observation{}, fmt.Errorf("inspect Firecracker process: %w", err)
@@ -209,12 +225,14 @@ func (runtime *Runtime) ColdBoot(ctx context.Context, spec runner.SandboxSpec) (
 	}
 	state, err := runtime.readState(spec.ID)
 	if err == nil {
-		status, inspectErr := runtime.processes.Inspect(ctx, state.Process)
-		if inspectErr != nil {
-			return runner.Observation{}, fmt.Errorf("inspect prior Firecracker process: %w", inspectErr)
-		}
-		if status == ProcessAlive {
-			return runner.Observation{}, fmt.Errorf("cannot cold boot running Sandbox %s", spec.ID)
+		if state.BootID == runtime.bootID {
+			status, inspectErr := runtime.processes.Inspect(ctx, state.Process)
+			if inspectErr != nil {
+				return runner.Observation{}, fmt.Errorf("inspect prior Firecracker process: %w", inspectErr)
+			}
+			if status == ProcessAlive {
+				return runner.Observation{}, fmt.Errorf("cannot cold boot running Sandbox %s", spec.ID)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return runner.Observation{}, err
@@ -237,8 +255,10 @@ func (runtime *Runtime) Destroy(ctx context.Context, sandboxID string) error {
 		return err
 	}
 	if err == nil {
-		if stopErr := runtime.processes.Stop(ctx, state.Process); stopErr != nil {
-			return fmt.Errorf("stop Firecracker process: %w", stopErr)
+		if state.BootID == runtime.bootID {
+			if stopErr := runtime.processes.Stop(ctx, state.Process); stopErr != nil {
+				return fmt.Errorf("stop Firecracker process: %w", stopErr)
+			}
 		}
 	}
 	paths := runtime.paths(sandboxID)
@@ -285,7 +305,13 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 		returnErr = errors.Join(returnErr, os.RemoveAll(paths.dir))
 	}()
 
-	state := persistedState{SchemaVersion: 1, Spec: spec, Process: identity, Phase: "starting"}
+	state := persistedState{
+		SchemaVersion: 2,
+		BootID:        runtime.bootID,
+		Spec:          spec,
+		Process:       identity,
+		Phase:         "starting",
+	}
 	if err := runtime.writeState(paths.state, state); err != nil {
 		return runner.Observation{}, err
 	}
@@ -342,13 +368,17 @@ func validateSpec(spec runner.SandboxSpec) error {
 }
 
 func validateSandboxID(sandboxID string) error {
-	encoded, err := json.Marshal(sandboxID)
+	return validateRandomID("Firecracker Sandbox ID", protocol.RandomID(sandboxID))
+}
+
+func validateRandomID(label string, value protocol.RandomID) error {
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	var id protocol.RandomID
 	if err := json.Unmarshal(encoded, &id); err != nil {
-		return fmt.Errorf("invalid Firecracker Sandbox ID: %w", err)
+		return fmt.Errorf("invalid %s: %w", label, err)
 	}
 	return nil
 }
@@ -387,8 +417,11 @@ func (runtime *Runtime) readState(sandboxID string) (persistedState, error) {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return persistedState{}, errors.New("Firecracker state contains trailing JSON values")
 	}
-	if state.SchemaVersion != 1 || state.Spec.ID != sandboxID || state.Process.PID <= 0 || state.Process.StartTimeTicks == 0 || state.Process.ExecutablePath == "" {
+	if state.SchemaVersion != 2 || state.BootID == "" || state.Spec.ID != sandboxID || state.Phase != "running" || state.Process.PID <= 0 || state.Process.StartTimeTicks == 0 || state.Process.ExecutablePath == "" {
 		return persistedState{}, errors.New("Firecracker state is incomplete or incompatible")
+	}
+	if err := validateRandomID("persisted Host boot ID", state.BootID); err != nil {
+		return persistedState{}, err
 	}
 	return state, nil
 }

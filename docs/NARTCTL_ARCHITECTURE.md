@@ -2149,7 +2149,10 @@ full resync boundary.
    disk and Firecracker runtime directories. For every recognized Sandbox ID it
    reports standalone-disk presence and size plus `absent | running | stopped`
    runtime state, persisted PID/start-time/executable identity, and whether that
-   identity still matches. Invalid directory names, irregular disks, corrupt
+   identity still matches. The Host runtime also stores the creating kernel boot
+   ID and uses it to derive that observation: a record from another Host boot is
+   stopped evidence and its stale PID is never inspected or signalled. Invalid
+   directory names, irregular disks, corrupt
    runtime metadata, and duplicate IDs block synchronization rather than being
    ignored. Collection is read-only: it does not adopt, boot, stop, or delete a
    VM or disk.

@@ -131,6 +131,7 @@ func runServe(arguments []string) error {
 	nativeRuntime, err := firecracker.New(firecracker.Options{
 		FirecrackerPath: config.Firecracker.BinaryPath,
 		StateDir:        runtimeStateDirectory,
+		BootID:          bootID,
 	})
 	if err != nil {
 		return err
