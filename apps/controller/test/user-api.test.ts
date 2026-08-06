@@ -9,6 +9,7 @@ import { HttpRouter, HttpServer } from "effect/unstable/http";
 import { BaseImageBuild, BaseImageStoreLive } from "../src/base-images.js";
 import { HostEnrollmentStoreLive } from "../src/enrollment.js";
 import { runControllerMigrations } from "../src/migrations.js";
+import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
 import { userApiRoutes } from "../src/user-api.js";
 
 const incarnationId = Schema.decodeUnknownSync(IncarnationId)(
@@ -21,11 +22,17 @@ const dataLayer = Layer.merge(
 );
 const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
+const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
 const serverLayer = NodeHttpServer.layer(createServer, {
 	host: "127.0.0.1",
 	port: 0,
 });
-const dependencies = Layer.mergeAll(serverLayer, enrollmentLayer, baseImageLayer);
+const dependencies = Layer.mergeAll(
+	serverLayer,
+	enrollmentLayer,
+	baseImageLayer,
+	sandboxExerciseLayer,
+);
 const testLayer = HttpRouter.serve(userApiRoutes(incarnationId), {
 	disableLogger: true,
 }).pipe(Layer.provideMerge(dependencies));

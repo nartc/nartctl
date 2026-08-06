@@ -16,6 +16,7 @@ import (
 const (
 	MaximumInstalledManifestBytes = 64 * 1024
 	InstalledGuestFileName        = "nartctl-guest"
+	InstalledKernelFileName       = "vmlinux"
 )
 
 type InstalledRelease struct {
@@ -27,6 +28,7 @@ type InstalledRelease struct {
 	Host            json.RawMessage `json:"host"`
 	Guest           json.RawMessage `json:"guest"`
 	Builder         json.RawMessage `json:"builder"`
+	Kernel          json.RawMessage `json:"kernel"`
 	BuilderImageID  string          `json:"builderImageId"`
 }
 
@@ -55,8 +57,8 @@ func LoadInstalledRelease(path string, build host.BuildInfo) (InstalledRelease, 
 	if err := ensureJSONEOF(decoder); err != nil {
 		return InstalledRelease{}, fmt.Errorf("decode installed release manifest: %w", err)
 	}
-	if manifest.SchemaVersion != 3 {
-		return InstalledRelease{}, fmt.Errorf("installed release manifest schema is %d, expected 3", manifest.SchemaVersion)
+	if manifest.SchemaVersion != 4 {
+		return InstalledRelease{}, fmt.Errorf("installed release manifest schema is %d, expected 4", manifest.SchemaVersion)
 	}
 	if manifest.Tag != build.Version || manifest.Commit != build.Commit {
 		return InstalledRelease{}, errors.New("installed release manifest does not match the running Host build")

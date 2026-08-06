@@ -12,6 +12,7 @@ import type * as Socket from "effect/unstable/socket/Socket";
 
 import { BaseImageStore } from "./base-images.js";
 import { HostEnrollmentStore } from "./enrollment.js";
+import { SandboxExerciseStore } from "./sandbox-exercises.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 
 export class ControllerSessionIdentity extends Schema.Class<ControllerSessionIdentity>(
@@ -82,14 +83,16 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		const authenticated = yield* Ref.make(Option.none<HostHello>());
 		const write = yield* socket.writer;
 		const images = yield* BaseImageStore;
+		const sandboxExercises = yield* SandboxExerciseStore;
 		const writeDesiredState = Effect.fn("Controller.writeDesiredState")(function* (
 			host: HostHello,
 		) {
 			const desired = yield* images.desiredForHost(host.hostId);
+			const exercises = yield* sandboxExercises.desiredForHost(host.hostId);
 			const message = DesiredState.make({
 				protocolVersion: PROTOCOL_VERSION,
 				incarnationId: controller.incarnationId,
-				revision: desired.revision,
+				revision: Math.max(desired.revision, exercises.revision),
 				acceptedWorkOrders: [],
 				sandboxes: [],
 				agentRunIds: [],
@@ -97,6 +100,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				cancellations: [],
 				inputEnvelopeRefs: [],
 				baseImageBuilds: desired.builds,
+				sandboxExercises: exercises.exercises,
 			});
 			yield* write(JSON.stringify(message));
 		});
@@ -139,6 +143,11 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					new Date(now).toISOString(),
 				);
 				yield* images.observe(snapshot.hostId, snapshot.baseImages, timestamp);
+				yield* sandboxExercises.observe(
+					snapshot.hostId,
+					snapshot.sandboxExercises,
+					timestamp,
+				);
 				yield* writeDesiredState(current.value);
 			}),
 		);

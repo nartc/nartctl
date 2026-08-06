@@ -17,7 +17,7 @@ const readFixtures = Effect.fn("readFixtures")(function* (kind: "valid" | "inval
 });
 
 class FixtureCases extends Schema.Class<FixtureCases>("FixtureCases")({
-	protocolVersion: Schema.Literal(2),
+	protocolVersion: Schema.Literal(3),
 	maxEncodedMessageBytes: Schema.Number,
 }) {}
 

@@ -133,3 +133,36 @@ it.effect("parses exact base-image build lookup", () =>
 		assert.strictEqual(command.buildId, "10101010-1010-4010-8010-101010101010");
 	}),
 );
+
+it.effect("parses a Controller-owned Sandbox exercise", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"sandbox",
+			"exercise",
+			"--base-image-build-id",
+			"10101010-1010-4010-8010-101010101010",
+		]);
+
+		assert.strictEqual(command._tag, "StartSandboxExercise");
+		if (command._tag !== "StartSandboxExercise") {
+			return assert.fail("expected StartSandboxExercise");
+		}
+		assert.strictEqual(command.input.baseImageBuildId, "10101010-1010-4010-8010-101010101010");
+	}),
+);
+
+it.effect("parses exact Sandbox exercise lookup", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"sandbox",
+			"get",
+			"33333333-3333-4333-8333-333333333333",
+		]);
+
+		assert.strictEqual(command._tag, "GetSandboxExercise");
+		if (command._tag !== "GetSandboxExercise") {
+			return assert.fail("expected GetSandboxExercise");
+		}
+		assert.strictEqual(command.exerciseId, "33333333-3333-4333-8333-333333333333");
+	}),
+);

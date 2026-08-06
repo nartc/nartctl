@@ -219,8 +219,11 @@ func (runtime *Runtime) ColdBoot(ctx context.Context, spec runner.SandboxSpec) (
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return runner.Observation{}, err
 	}
-	if err := os.RemoveAll(runtime.paths(spec.ID).dir); err != nil {
-		return runner.Observation{}, fmt.Errorf("remove stopped Firecracker state: %w", err)
+	paths := runtime.paths(spec.ID)
+	for _, path := range []string{paths.state, paths.apiSocket, paths.vsock, paths.console} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return runner.Observation{}, fmt.Errorf("remove stopped Firecracker state %s: %w", path, err)
+		}
 	}
 	return runtime.start(ctx, spec, "cold-booted")
 }

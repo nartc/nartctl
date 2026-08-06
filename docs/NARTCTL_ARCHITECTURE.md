@@ -808,6 +808,7 @@ nartctl-guest_vX.Y.Z_linux_arm64
 nartctl-guest_vX.Y.Z_linux_amd64
 nartctl-image-builder_vX.Y.Z_linux_arm64.oci.tar
 nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
+nartctl-kernel_vX.Y.Z_linux_amd64
 ```
 
 The Controller archive contains its Node production payload, migrations, CLI,
@@ -816,10 +817,11 @@ OS, and architecture; it deliberately relies on the pinned mise-managed Node
 runtime installed on M5 rather than bundling a second Node distribution. Each
 physical execution Host installs the Host binary for its own OS/architecture,
 the Linux Guest binary matching its VMs, and the native Linux image-builder
-archive matching Docker's engine architecture. Release archives may add
-service-file templates and installation metadata, but they do not bundle
-Docker, Tailscale, 1Password, Firecracker, vfkit, or other machine
-prerequisites.
+archive matching Docker's engine architecture. Tower also installs the exact
+repository-pinned AMD64 boot kernel from the same immutable transaction. Release
+archives may add service-file templates and installation metadata, but they do
+not bundle Docker, Tailscale, 1Password, the Firecracker VMM/Jailer, vfkit, or
+other machine prerequisites.
 
 Repository release immutability is enabled. The release workflow publishes the
 complete asset matrix once from an exact tag by calling GitHub's REST API. It
@@ -1131,6 +1133,17 @@ intent by advancing desired state again. Repeated identical observations are
 idempotent. This slice does not execute Environment preparation commands, create
 Template revisions, or introduce another Host mutation channel; disposable-VM
 Prepare remains Phase 3.
+
+Phase 1 also owns one deliberately closed Sandbox exercise rather than exposing
+a generic Host lifecycle or command endpoint. The Controller refers to a
+successful base-image build, supplies generated Sandbox and Template-revision
+IDs, and persists the terminal result. Tower revalidates and clones that exact
+base disk, boots the release-pinned kernel, authenticates the Guest, executes one
+fixed marker-write command, stops, cold boots the same disk, authenticates a
+different Guest boot ID, executes the fixed marker-read command, and destroys
+the private runtime and disk. Host and Controller both reject changed terminal
+replay. This proves the real lifecycle seam while keeping physical-Host process
+execution unavailable to the owner API.
 
 `ImageDiskBackend.clone` must produce a standalone writable Sandbox disk. It may
 use a full copy or a filesystem reflink/clone whose lifetime is independent of
@@ -2771,7 +2784,8 @@ Each phase ends with a real operator path and a recovery test.
 ### Phase 1 — real Firecracker vertical slice on tower
 
 - Use Altan's proven behavior as the reference.
-- From M5, install the exact Linux AMD64 Host, Guest, and image-builder assets
+- From M5, install the exact Linux AMD64 Host, Guest, image-builder, and pinned
+  Firecracker-kernel assets
   from an immutable GitHub Release through
   `mise run install:host -- tower <tag>`; prove corrupt, mismatched, and
   mutable/latest inputs are rejected and the previous Host binary, configuration,
@@ -2784,8 +2798,10 @@ Each phase ends with a real operator path and a recovery test.
   request over Tower's authenticated desired/observed Host session.
 - Through Tower's qualified rootless Docker engine, materialize the pinned AMD64
   OCI base with the installed networkless builder, prepare/clone the resulting
-  simple image, boot Firecracker, handshake with Guest agent, run a command,
-  stream logs, cold boot the same disk, and destroy it.
+  simple image, boot Firecracker with the installed pinned kernel, handshake with
+  Guest agent, run the fixed persistence command, stream its bounded output,
+  cold boot the same disk with a different Guest boot ID, read the retained
+  marker, and destroy it.
 - Delete the prepared source after cloning and prove the retained standalone
   Sandbox still boots before implementing prepared-image pruning.
 - Prove Host reboot detection, Controller restart/restore full resync, process
@@ -3043,7 +3059,7 @@ Each phase ends with a real operator path and a recovery test.
   resolves the same installed `nartctl` executable, submits exact tracked state
   through `--repo .`, excludes ignored/untracked files by default, and parses
   stdout without diagnostics contaminating the JSON result;
-- exact-version Host/Guest/image-builder installation and upgrade from immutable
+- exact-version Host/Guest/image-builder/kernel installation and upgrade from immutable
   GitHub Releases, including failed-verification no-op behavior and explicit
   rollback;
 - usable iPhone recovery and quick-work flows.
@@ -3060,7 +3076,7 @@ The owner deliberately prepares each Host:
   M5, and the exact configured owner login;
 - Tailscale Host tag/grant and enrolled stable node/device-ID binding;
 - existing SSH administration from M5, used by the owner-run exact-tag installer
-  to stage verified Host/Guest/image-builder release assets; Hosts need no
+  to stage verified Host/Guest/image-builder/kernel release assets; Hosts need no
   GitHub CLI or GitHub release credential;
 - an initial `mise run install:host -- <m2|tower> <tag>` from the nartctl checkout
   on M5, followed by the ordinary launchd/systemd service setup;

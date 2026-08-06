@@ -15,6 +15,12 @@ export type EnvironmentRevisionId = typeof EnvironmentRevisionId.Type;
 export const BaseImageBuildId = randomId("BaseImageBuildId");
 export type BaseImageBuildId = typeof BaseImageBuildId.Type;
 
+export const BaseImageId = Schema.String.pipe(
+	Schema.check(Schema.isPattern(/^[0-9a-f]{64}$/, { expected: "a base-image compatibility ID" })),
+	Schema.brand("BaseImageId"),
+);
+export type BaseImageId = typeof BaseImageId.Type;
+
 export const TemplateId = randomId("TemplateId");
 export type TemplateId = typeof TemplateId.Type;
 

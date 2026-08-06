@@ -2,6 +2,7 @@ import {
 	AgentRunId,
 	AttemptId,
 	BaseImageBuildId,
+	BaseImageId,
 	BootId,
 	EnvironmentRevisionId,
 	ExecutionEpoch,
@@ -26,7 +27,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -110,6 +111,95 @@ export class ObservedBaseImage extends Schema.Class<ObservedBaseImage>("Observed
 	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
 }) {}
 
+const Base64Bytes = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(87_384)),
+	Schema.check(
+		Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+			expected: "nonempty RFC 4648 base64 bytes",
+		}),
+	),
+);
+
+export class SandboxExerciseIntent extends Schema.Class<SandboxExerciseIntent>(
+	"SandboxExerciseIntent",
+)({
+	exerciseId: SandboxId,
+	baseImageId: BaseImageId,
+	diskDigest: Sha256Digest,
+	platform: Platform,
+	preparedImageRevision: EnvironmentRevisionId,
+	configuredTemplateRevisionId: TemplateRevisionId,
+	guestVersion: GuestReleaseVersion,
+	resources: Schema.Struct({
+		vcpus: PositiveInteger,
+		memoryMiB: PositiveInteger,
+		diskGiB: PositiveInteger,
+	}),
+}) {}
+
+export class SandboxCommandOutput extends Schema.Class<SandboxCommandOutput>(
+	"SandboxCommandOutput",
+)({
+	sequence: PositiveInteger,
+	stream: Schema.Literals(["stdout", "stderr"]),
+	dataBase64: Base64Bytes,
+}) {}
+
+export class SandboxCommandObservation extends Schema.Class<SandboxCommandObservation>(
+	"SandboxCommandObservation",
+)({
+	output: Schema.Array(SandboxCommandOutput),
+	exitCode: Schema.Int,
+	signal: Schema.optionalKey(NonEmptyString),
+	timedOut: Schema.Boolean,
+	outputTruncated: Schema.Boolean,
+}) {}
+
+export class ObservedSandboxExercise extends Schema.Class<ObservedSandboxExercise>(
+	"ObservedSandboxExercise",
+)({
+	exerciseId: SandboxId,
+	status: Schema.Literals(["succeeded", "failed"]),
+	firstGuestBootId: Schema.optionalKey(BootId),
+	coldGuestBootId: Schema.optionalKey(BootId),
+	firstCommand: Schema.optionalKey(SandboxCommandObservation),
+	coldCommand: Schema.optionalKey(SandboxCommandObservation),
+	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
+}) {}
+
+const isSuccessfulSandboxCommand = (command: SandboxCommandObservation): boolean =>
+	command.exitCode === 0 &&
+	command.signal === undefined &&
+	!command.timedOut &&
+	!command.outputTruncated &&
+	command.output.every((output, index) => output.sequence === index + 1);
+
+const ObservedSandboxExerciseEvidence = ObservedSandboxExercise.check(
+	Schema.makeFilter(
+		(exercise) => {
+			if (exercise.status === "failed") {
+				return (
+					exercise.firstGuestBootId === undefined &&
+					exercise.coldGuestBootId === undefined &&
+					exercise.firstCommand === undefined &&
+					exercise.coldCommand === undefined
+				);
+			}
+
+			return (
+				exercise.firstGuestBootId !== undefined &&
+				exercise.coldGuestBootId !== undefined &&
+				exercise.firstGuestBootId !== exercise.coldGuestBootId &&
+				exercise.firstCommand !== undefined &&
+				exercise.coldCommand !== undefined &&
+				isSuccessfulSandboxCommand(exercise.firstCommand) &&
+				isSuccessfulSandboxCommand(exercise.coldCommand)
+			);
+		},
+		{ expected: "consistent Sandbox exercise terminal evidence" },
+	),
+);
+
 export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredState", {
 	protocolVersion: ProtocolVersion,
 	incarnationId: IncarnationId,
@@ -121,6 +211,7 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	cancellations: Schema.Array(WorkOrderId),
 	inputEnvelopeRefs: Schema.Array(NonEmptyString),
 	baseImageBuilds: Schema.Array(BaseImageBuildIntent),
+	sandboxExercises: Schema.Array(SandboxExerciseIntent),
 }) {}
 
 export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("ObservedSnapshot", {
@@ -136,6 +227,7 @@ export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("Ob
 	lastProducedSequence: NonNegativeInteger,
 	lastAcknowledgedSequence: NonNegativeInteger,
 	baseImages: Schema.Array(ObservedBaseImage),
+	sandboxExercises: Schema.Array(ObservedSandboxExerciseEvidence),
 }) {}
 
 export class GuestHello extends Schema.TaggedClass<GuestHello>()("GuestHello", {
@@ -168,15 +260,6 @@ const GuestCommandTimeoutSeconds = PositiveInteger.pipe(
 const GuestCommandMaxOutputBytes = PositiveInteger.pipe(
 	Schema.check(Schema.isLessThanOrEqualTo(16 * 1024 * 1024)),
 );
-const Base64Bytes = NonEmptyString.pipe(
-	Schema.check(Schema.isMaxLength(87_384)),
-	Schema.check(
-		Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
-			expected: "nonempty RFC 4648 base64 bytes",
-		}),
-	),
-);
-
 export class GuestCommandRequest extends Schema.TaggedClass<GuestCommandRequest>()(
 	"GuestCommandRequest",
 	{

@@ -6,6 +6,8 @@ import {
 	BaseImageBuildId,
 	EnvironmentRevision,
 	type IncarnationId,
+	SandboxId,
+	TemplateRevisionId,
 	Timestamp,
 } from "@nartctl/domain";
 import { Clock, Effect, Layer, Schema } from "effect";
@@ -22,6 +24,11 @@ import {
 	HostEnrollmentStore,
 	UnenrollHostInput,
 } from "./enrollment.js";
+import {
+	SandboxExercise,
+	SandboxExerciseStore,
+	StartSandboxExerciseInput,
+} from "./sandbox-exercises.js";
 
 export interface UserApiServerConfig {
 	readonly bindAddress: "127.0.0.1";
@@ -37,9 +44,12 @@ export class UserApiErrorResponse extends Schema.Class<UserApiErrorResponse>(
 const encodeEnrollment = HttpServerResponse.schemaJson(HostEnrollment);
 const encodeEnvironment = HttpServerResponse.schemaJson(EnvironmentRevision);
 const encodeBaseImageBuild = HttpServerResponse.schemaJson(BaseImageBuild);
+const encodeSandboxExercise = HttpServerResponse.schemaJson(SandboxExercise);
 const encodeError = HttpServerResponse.schemaJson(UserApiErrorResponse);
 const decodeTimestamp = Schema.decodeUnknownEffect(Timestamp);
 const decodeBaseImageBuildId = Schema.decodeUnknownEffect(BaseImageBuildId);
+const decodeSandboxId = Schema.decodeUnknownEffect(SandboxId);
+const decodeTemplateRevisionId = Schema.decodeUnknownEffect(TemplateRevisionId);
 
 const errorResponse = (status: number, error: string) =>
 	encodeError(UserApiErrorResponse.make({ error }), { status });
@@ -145,6 +155,58 @@ const getBaseImageBuild = Effect.gen(function* () {
 	),
 );
 
+const startSandboxExercise = Effect.gen(function* () {
+	const input = yield* HttpServerRequest.schemaBodyJson(StartSandboxExerciseInput, {
+		onExcessProperty: "error",
+	});
+	const images = yield* BaseImageStore;
+	const build = yield* images.getBuild(input.baseImageBuildId);
+	const enrollments = yield* HostEnrollmentStore;
+	const host = yield* enrollments.get(build.hostId);
+	const exerciseId = yield* decodeSandboxId(randomUUID());
+	const templateRevisionId = yield* decodeTemplateRevisionId(randomUUID());
+	const now = yield* Clock.currentTimeMillis;
+	const timestamp = yield* decodeTimestamp(new Date(now).toISOString());
+	const exercises = yield* SandboxExerciseStore;
+	const exercise = yield* exercises.start(build, host, exerciseId, templateRevisionId, timestamp);
+	return yield* encodeSandboxExercise(exercise, { status: 202 });
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "request body is invalid")),
+	Effect.catchTag("HttpServerError", () => errorResponse(400, "request body is invalid")),
+	Effect.catchTag("BaseImageBuildNotFound", () =>
+		errorResponse(404, "Base-image build was not found"),
+	),
+	Effect.catchTag("HostEnrollmentNotFound", () => errorResponse(404, "Host was not found")),
+	Effect.catchTag("SandboxExerciseRejected", (error) => errorResponse(409, error.detail)),
+	Effect.catchTag("BaseImageStorageError", () =>
+		errorResponse(500, "Base-image build storage failed"),
+	),
+	Effect.catchTag("HostEnrollmentStorageError", () =>
+		errorResponse(500, "Host enrollment storage failed"),
+	),
+	Effect.catchTag("SandboxExerciseStorageError", () =>
+		errorResponse(500, "Sandbox exercise storage failed"),
+	),
+);
+
+const getSandboxExercise = Effect.gen(function* () {
+	const parameters = yield* HttpRouter.schemaPathParams(
+		Schema.Struct({ exerciseId: SandboxId }),
+		{ onExcessProperty: "error" },
+	);
+	const exercises = yield* SandboxExerciseStore;
+	const exercise = yield* exercises.get(parameters.exerciseId);
+	return yield* encodeSandboxExercise(exercise, { status: 200 });
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "Sandbox exercise ID is invalid")),
+	Effect.catchTag("SandboxExerciseNotFound", () =>
+		errorResponse(404, "Sandbox exercise was not found"),
+	),
+	Effect.catchTag("SandboxExerciseStorageError", () =>
+		errorResponse(500, "Sandbox exercise storage failed"),
+	),
+);
+
 export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 	Layer.mergeAll(
 		HttpRouter.add(
@@ -157,6 +219,8 @@ export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 		HttpRouter.add("POST", "/v1/environments/revisions", registerEnvironment),
 		HttpRouter.add("POST", "/v1/base-images/builds", startBaseImageBuild),
 		HttpRouter.add("GET", "/v1/base-images/builds/:buildId", getBaseImageBuild),
+		HttpRouter.add("POST", "/v1/sandbox-exercises", startSandboxExercise),
+		HttpRouter.add("GET", "/v1/sandbox-exercises/:exerciseId", getSandboxExercise),
 	);
 
 export const userApiServerLayer = (

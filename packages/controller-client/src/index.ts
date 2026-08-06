@@ -1,5 +1,7 @@
 import {
 	BaseImageBuildId,
+	BaseImageId,
+	BootId,
 	EnvironmentId,
 	EnvironmentRevision,
 	EnvironmentRevisionId,
@@ -8,9 +10,12 @@ import {
 	NonEmptyString,
 	Platform,
 	PositiveInteger,
+	SandboxId,
 	Sha256Digest,
+	TemplateRevisionId,
 	Timestamp,
 } from "@nartctl/domain";
+import { SandboxCommandObservation } from "@nartctl/protocol";
 import { Effect, Schema } from "effect";
 
 export class ControllerClientError extends Schema.TaggedErrorClass<ControllerClientError>()(
@@ -82,6 +87,39 @@ export class ControllerBaseImageBuild extends Schema.Class<ControllerBaseImageBu
 	updatedAt: Timestamp,
 }) {}
 
+export class StartSandboxExerciseRequest extends Schema.Class<StartSandboxExerciseRequest>(
+	"StartSandboxExerciseRequest",
+)({
+	baseImageBuildId: BaseImageBuildId,
+}) {}
+
+export class ControllerSandboxExercise extends Schema.Class<ControllerSandboxExercise>(
+	"ControllerSandboxExercise",
+)({
+	exerciseId: SandboxId,
+	baseImageBuildId: BaseImageBuildId,
+	hostId: HostId,
+	baseImageId: BaseImageId,
+	diskDigest: Sha256Digest,
+	platform: Platform,
+	preparedImageRevision: EnvironmentRevisionId,
+	configuredTemplateRevisionId: TemplateRevisionId,
+	guestVersion: NonEmptyString,
+	resources: Schema.Struct({
+		vcpus: PositiveInteger,
+		memoryMiB: PositiveInteger,
+		diskGiB: PositiveInteger,
+	}),
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	firstGuestBootId: Schema.optionalKey(BootId),
+	coldGuestBootId: Schema.optionalKey(BootId),
+	firstCommand: Schema.optionalKey(SandboxCommandObservation),
+	coldCommand: Schema.optionalKey(SandboxCommandObservation),
+	detail: NonEmptyString,
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+}) {}
+
 export class ControllerHostEnrollment extends Schema.Class<ControllerHostEnrollment>(
 	"ControllerHostEnrollment",
 )({
@@ -111,6 +149,12 @@ export interface ControllerClient {
 	readonly getBaseImageBuild: (
 		buildId: typeof BaseImageBuildId.Type,
 	) => Effect.Effect<ControllerBaseImageBuild, ControllerClientError>;
+	readonly startSandboxExercise: (
+		input: StartSandboxExerciseRequest,
+	) => Effect.Effect<ControllerSandboxExercise, ControllerClientError>;
+	readonly getSandboxExercise: (
+		exerciseId: typeof SandboxId.Type,
+	) => Effect.Effect<ControllerSandboxExercise, ControllerClientError>;
 }
 
 const requestJson = Effect.fn("ControllerClient.requestJson")(function* (
@@ -235,4 +279,17 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			}),
 			"get-base-image-build",
 		).pipe(Effect.flatMap(decodeResponse(ControllerBaseImageBuild, "get-base-image-build"))),
+	startSandboxExercise: (input) =>
+		jsonPost(new URL("v1/sandbox-exercises", baseUrl), input, "start-sandbox-exercise").pipe(
+			Effect.flatMap(decodeResponse(ControllerSandboxExercise, "start-sandbox-exercise")),
+		),
+	getSandboxExercise: (exerciseId) =>
+		requestJson(
+			new Request(new URL(`v1/sandbox-exercises/${exerciseId}`, baseUrl), {
+				credentials: "omit",
+				headers: { Accept: "application/json" },
+				method: "GET",
+			}),
+			"get-sandbox-exercise",
+		).pipe(Effect.flatMap(decodeResponse(ControllerSandboxExercise, "get-sandbox-exercise"))),
 });

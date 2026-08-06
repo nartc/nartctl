@@ -21,6 +21,7 @@ const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const hostAssetName = `nartctl-host_${tag}_linux_amd64`;
 const guestAssetName = `nartctl-guest_${tag}_linux_amd64`;
 const builderAssetName = `nartctl-image-builder_${tag}_linux_amd64.oci.tar`;
+const kernelAssetName = `nartctl-kernel_${tag}_linux_amd64`;
 const hostConfigBytes = new TextEncoder().encode("schemaVersion: 1\nname: tower\n");
 
 const binary = (name: "nartctl-host" | "nartctl-guest") =>
@@ -38,6 +39,7 @@ const binary = (name: "nartctl-host" | "nartctl-guest") =>
 const hostBytes = binary("nartctl-host");
 const guestBytes = binary("nartctl-guest");
 const builderBytes = new TextEncoder().encode("fixture image-builder archive");
+const kernelBytes = new TextEncoder().encode("fixture Firecracker kernel");
 
 const digest = (bytes: Uint8Array): string =>
 	`sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -118,6 +120,7 @@ const makeReleaseFixture = Effect.acquireRelease(
 							releaseAsset(baseUrl, 1, hostAssetName, hostBytes),
 							releaseAsset(baseUrl, 2, guestAssetName, guestBytes),
 							releaseAsset(baseUrl, 3, builderAssetName, builderBytes),
+							releaseAsset(baseUrl, 4, kernelAssetName, kernelBytes),
 						],
 						tarball_url: null,
 						zipball_url: null,
@@ -144,7 +147,8 @@ const makeReleaseFixture = Effect.acquireRelease(
 			if (
 				request.url === "/assets/1" ||
 				request.url === "/assets/2" ||
-				request.url === "/assets/3"
+				request.url === "/assets/3" ||
+				request.url === "/assets/4"
 			) {
 				response
 					.writeHead(200, { "Content-Type": "application/octet-stream" })
@@ -153,7 +157,9 @@ const makeReleaseFixture = Effect.acquireRelease(
 							? hostBytes
 							: request.url === "/assets/2"
 								? guestBytes
-								: builderBytes,
+								: request.url === "/assets/3"
+									? builderBytes
+									: kernelBytes,
 					);
 				return;
 			}
@@ -187,11 +193,11 @@ if (command.startsWith("test -d ")) {
   if (fs.readdirSync(root).length !== 0) process.exit(1);
 } else if (command.startsWith("sudo -n ")) {
   const names = fs.readdirSync(root).sort();
-  if (JSON.stringify(names) !== JSON.stringify(["host.yaml", "install-manifest.json", "${builderAssetName}", "${guestAssetName}", "${hostAssetName}"].sort())) process.exit(2);
+  if (JSON.stringify(names) !== JSON.stringify(["host.yaml", "install-manifest.json", "${builderAssetName}", "${guestAssetName}", "${hostAssetName}", "${kernelAssetName}"].sort())) process.exit(2);
   const config = fs.readFileSync(path.join(root, "host.yaml"));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "install-manifest.json"), "utf8"));
   const configDigest = "sha256:" + require("node:crypto").createHash("sha256").update(config).digest("hex");
-  if (manifest.schemaVersion !== 3 || manifest.builder.fileName !== "${builderAssetName}" || manifest.config.fileName !== "host.yaml" || manifest.config.size !== config.length || manifest.config.digest !== configDigest) process.exit(4);
+  if (manifest.schemaVersion !== 4 || manifest.builder.fileName !== "${builderAssetName}" || manifest.kernel.fileName !== "${kernelAssetName}" || manifest.config.fileName !== "host.yaml" || manifest.config.size !== config.length || manifest.config.digest !== configDigest) process.exit(4);
   process.stdout.write(process.env.NARTCTL_FIXTURE_RESPONSE);
 } else if (command.startsWith("rm -f -- ")) {
   for (const name of fs.readdirSync(root)) fs.rmSync(path.join(root, name));
@@ -292,7 +298,7 @@ describe("Host release installation over SSH", () => {
 					.map((line) => JSON.parse(line) as { kind: string; githubToken?: string });
 				assert.deepEqual(
 					records.map((record) => record.kind),
-					["ssh", "scp", "scp", "scp", "scp", "scp", "ssh", "ssh"],
+					["ssh", "scp", "scp", "scp", "scp", "scp", "scp", "ssh", "ssh"],
 				);
 				assert.isTrue(records.every((record) => record.githubToken === undefined));
 				assert.deepEqual(yield* fs.readDirectory(remote), []);

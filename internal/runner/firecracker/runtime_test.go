@@ -162,6 +162,26 @@ func TestRuntimeColdBootsTheSameWritableDiskAfterProcessLoss(t *testing.T) {
 	}
 }
 
+func TestRuntimeColdBootPreservesPreboundGuestListener(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	paths := fixture.runtime.paths(fixture.spec.ID)
+	if err := os.MkdirAll(paths.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listenerPath := paths.vsock + "_10789"
+	if err := os.WriteFile(listenerPath, []byte("listener fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.runtime.ColdBoot(context.Background(), fixture.spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(listenerPath); err != nil {
+		t.Fatalf("cold boot removed the pre-bound Guest listener: %v", err)
+	}
+}
+
 func TestRuntimeReportsPIDReuseAndDoesNotTreatItAsRunning(t *testing.T) {
 	t.Parallel()
 

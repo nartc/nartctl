@@ -26,7 +26,7 @@ import (
 const (
 	ManifestFileName        = "install-manifest.json"
 	HostConfigFileName      = "host.yaml"
-	ManifestSchemaVersion   = 3
+	ManifestSchemaVersion   = 4
 	MaximumManifestBytes    = 64 * 1024
 	MaximumReleaseAssetSize = 512 * 1024 * 1024
 )
@@ -46,6 +46,7 @@ type Manifest struct {
 	Host            StagedAsset `json:"host"`
 	Guest           StagedAsset `json:"guest"`
 	Builder         StagedAsset `json:"builder"`
+	Kernel          StagedAsset `json:"kernel"`
 	BuilderImageID  string      `json:"builderImageId,omitempty"`
 }
 
@@ -163,6 +164,14 @@ func (installer Installer) Install(ctx context.Context) (result Result, resultEr
 		stagingRoot,
 		manifest.Builder,
 		filepath.Join(publishDirectory, "nartctl-image-builder.oci.tar"),
+		0o444,
+	); err != nil {
+		return Result{}, err
+	}
+	if err := copyAndVerifyStagedFile(
+		stagingRoot,
+		manifest.Kernel,
+		filepath.Join(publishDirectory, baseimage.InstalledKernelFileName),
 		0o444,
 	); err != nil {
 		return Result{}, err
@@ -341,6 +350,7 @@ func validateManifest(manifest Manifest) error {
 	expectedHost := fmt.Sprintf("nartctl-host_%s_linux_amd64", manifest.Tag)
 	expectedGuest := fmt.Sprintf("nartctl-guest_%s_linux_amd64", manifest.Tag)
 	expectedBuilder := fmt.Sprintf("nartctl-image-builder_%s_linux_amd64.oci.tar", manifest.Tag)
+	expectedKernel := fmt.Sprintf("nartctl-kernel_%s_linux_amd64", manifest.Tag)
 	if manifest.BuilderImageID != "" {
 		return errors.New("staged install manifest cannot select a loaded builder image ID")
 	}
@@ -356,6 +366,9 @@ func validateManifest(manifest Manifest) error {
 	if manifest.Builder.FileName != expectedBuilder {
 		return fmt.Errorf("unexpected image-builder asset name %q", manifest.Builder.FileName)
 	}
+	if manifest.Kernel.FileName != expectedKernel {
+		return fmt.Errorf("unexpected kernel asset name %q", manifest.Kernel.FileName)
+	}
 	if err := validateAsset(manifest.Host); err != nil {
 		return fmt.Errorf("invalid Host asset: %w", err)
 	}
@@ -364,6 +377,9 @@ func validateManifest(manifest Manifest) error {
 	}
 	if err := validateAsset(manifest.Builder); err != nil {
 		return fmt.Errorf("invalid image-builder asset: %w", err)
+	}
+	if err := validateAsset(manifest.Kernel); err != nil {
+		return fmt.Errorf("invalid kernel asset: %w", err)
 	}
 	if err := validateStagedFile(manifest.Config, host.MaxConfigBytes); err != nil {
 		return fmt.Errorf("invalid Host configuration: %w", err)
@@ -399,6 +415,7 @@ func validateStagingEntries(root *os.Root, manifest Manifest) error {
 		manifest.Host.FileName:    true,
 		manifest.Guest.FileName:   true,
 		manifest.Builder.FileName: true,
+		manifest.Kernel.FileName:  true,
 	}
 	if len(entries) != len(want) {
 		return fmt.Errorf("installer staging contains %d entries, expected %d", len(entries), len(want))
@@ -802,6 +819,7 @@ func clearStaging(root *os.Root, manifest Manifest) error {
 		manifest.Host.FileName,
 		manifest.Guest.FileName,
 		manifest.Builder.FileName,
+		manifest.Kernel.FileName,
 		manifest.Config.FileName,
 		ManifestFileName,
 	} {

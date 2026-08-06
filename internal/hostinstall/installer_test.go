@@ -164,7 +164,7 @@ func TestInstallerPublishesMatchedReleaseAndClearsStaging(t *testing.T) {
 	if target != filepath.Join("releases", testTag) {
 		t.Fatalf("unexpected current target %q", target)
 	}
-	for _, name := range []string{"nartctl-host", "nartctl-guest", "nartctl-image-builder.oci.tar", ManifestFileName} {
+	for _, name := range []string{"nartctl-host", "nartctl-guest", "nartctl-image-builder.oci.tar", "vmlinux", ManifestFileName} {
 		info, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag, name))
 		if err != nil {
 			t.Fatal(err)
@@ -370,6 +370,11 @@ func makeInstallFixture(t *testing.T) installFixture {
 	if err := os.WriteFile(filepath.Join(staging, builderName), builderContents, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	kernelName := "nartctl-kernel_" + testTag + "_linux_amd64"
+	kernelContents := []byte("fixture Firecracker kernel")
+	if err := os.WriteFile(filepath.Join(staging, kernelName), kernelContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	configContents := []byte(testConfig)
 	if err := os.WriteFile(filepath.Join(staging, HostConfigFileName), configContents, 0o600); err != nil {
 		t.Fatal(err)
@@ -383,6 +388,7 @@ func makeInstallFixture(t *testing.T) installFixture {
 		Host:            hostAsset,
 		Guest:           guestAsset,
 		Builder:         stagedAsset(builderName, builderContents),
+		Kernel:          stagedAsset(kernelName, kernelContents),
 	}
 	writeManifest(t, staging, manifest)
 	applicationRoot := filepath.Join(root, "opt", "nartctl")

@@ -207,6 +207,9 @@ jobs:
           pattern: nartctl-image-builder-*
           path: dist/image-builder
           merge-multiple: true
+      - name: Fetch pinned Firecracker guest kernel
+        if: steps.source.outputs.resuming != 'true'
+        run: mise run release:kernel
       - name: Build exact asset matrix
         if: steps.source.outputs.resuming != 'true'
         env:

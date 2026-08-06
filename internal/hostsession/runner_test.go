@@ -118,6 +118,7 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 			AcceptedWorkOrders: []protocol.WorkOrder{}, Sandboxes: []protocol.Sandbox{},
 			AgentRunIDs: []protocol.RandomID{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
 			Cancellations: []protocol.RandomID{}, InputEnvelopeRefs: []string{},
+			SandboxExercises: []protocol.SandboxExerciseIntent{},
 			BaseImageBuilds: []protocol.BaseImageBuildIntent{{
 				BuildID:               "10101010-1010-4010-8010-101010101010",
 				EnvironmentRevisionID: "20202020-2020-4020-8020-202020202020",
@@ -182,7 +183,7 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 					BuildID:               desired.BaseImageBuilds[0].BuildID,
 					EnvironmentRevisionID: desired.BaseImageBuilds[0].EnvironmentRevisionID,
 					Status:                "failed", Cached: false, Detail: "test failure",
-				}},
+				}}, SandboxExercises: []protocol.ObservedSandboxExercise{},
 			}, nil
 		}),
 	}

@@ -578,6 +578,24 @@ does not interpret the Environment's future preparation list and exposes no
 local mutating Host command; Template Prepare remains the disposable-VM path in
 Phase 3.
 
+The following Phase 1 lifecycle proof is also Controller-owned. The M5-only CLI
+starts a durable `sandbox_exercises` record by referring to one successful base
+image build; it does not accept a Host path, executable, shell fragment, or
+arbitrary command. Desired state carries the content-addressed base-image ID,
+disk digest, exact Environment/Guest identity, an ephemeral Template-revision
+identity, and the already-admitted resource request. Tower independently
+revalidates the retained manifest and full disk digest, reserves capacity, and
+clones a standalone writable disk before starting Firecracker.
+
+The Host then runs one fixed repository-owned proof: boot, authenticate the
+Guest handshake, write a marker under `/workspace`, stop Firecracker, cold boot
+the same writable disk, authenticate a different Guest boot ID, read the marker,
+and destroy the VM and disk. Only bounded terminal evidence is returned. The
+Host persists the exact terminal observation before reporting it, and the
+Controller records it transactionally; identical replay is idempotent while a
+changed result fails closed. This slice deliberately adds no general physical
+Host command API and no Git or pull-request operations.
+
 ### Prepared-image storage
 
 Prepared Template images are implemented by the Go Host agent as immutable
@@ -618,6 +636,19 @@ compatibility input because no identity material is published. The private key,
 live agent socket, and signer state are forbidden prepared-image contents.
 
 ### Firecracker runtime substrate
+
+Tower's boot kernel is a release asset, not an ambient Host file or mutable
+download. The repository pins Firecracker compatibility `v1.15`, Linux kernel
+`6.1.155`, AMD64, source URL, exact size `44279576`, and SHA-256
+`e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2` in
+`tooling/kernel/pins.json`. The release workflow downloads those bytes directly,
+verifies them before staging, publishes
+`nartctl-kernel_vX.Y.Z_linux_amd64`, and re-verifies the published matrix against
+the independent repository pin. The M5 installer verifies the immutable GitHub
+asset digest and stages the kernel in the same rollback-capable Host transaction
+as the Host, Guest, builder, and configuration. The active release exposes it as
+`/opt/nartctl/current/vmlinux`; it is read-only data, not executable code on the
+physical Host.
 
 The first tower runtime implementation uses Firecracker's Unix HTTP API in
 direct mode behind `PlatformRuntime`; optional jailer integration remains a
@@ -1231,7 +1262,7 @@ hand. It exposes `/run/user` read-only so the service can connect to its rootles
 Docker socket while keeping `/home` and `/root` inaccessible. Root continues to
 own all installed executables and version-switch links.
 
-Host, Guest, image-builder, and the reviewed Host configuration are activated
+Host, Guest, image-builder, pinned boot kernel where applicable, and the reviewed Host configuration are activated
 as one bounded installation transaction:
 
 ```text
@@ -1240,6 +1271,7 @@ as one bounded installation transaction:
     nartctl-host
     nartctl-guest
     nartctl-image-builder.oci.tar
+    vmlinux
     install-manifest.json
   current -> releases/vX.Y.Z
   prerequisites/firecracker/...
@@ -1310,7 +1342,7 @@ optional:
 | `mise run release:build` | Build the complete tagged platform-asset matrix into `dist/release` without publishing |
 | `mise run release:verify` | Verify platform names, archive contents, embedded metadata, and clean-tree/tag consistency without publishing |
 | `mise run install:m5 -- vX.Y.Z` | Download, verify, and atomically install one exact Controller/CLI/dashboard release for M5 without activating services |
-| `mise run install:host -- <m2\|tower> vX.Y.Z` | On M5, download and verify exact Host/Guest/image-builder assets, stage them over SSH, atomically install and load them, restart, handshake, and retain rollback |
+| `mise run install:host -- <m2\|tower> vX.Y.Z` | On M5, download and verify exact Host/Guest/image-builder/kernel assets, stage them over SSH, atomically install and load them, restart, handshake, and retain rollback |
 | `mise run audit` | Run the selected JS dependency audit path and `govulncheck ./...` |
 
 Root pnpm scripts may provide the JavaScript portions behind these tasks, but
@@ -1379,16 +1411,17 @@ nartctl-guest_vX.Y.Z_linux_arm64
 nartctl-guest_vX.Y.Z_linux_amd64
 nartctl-image-builder_vX.Y.Z_linux_arm64.oci.tar
 nartctl-image-builder_vX.Y.Z_linux_amd64.oci.tar
+nartctl-kernel_vX.Y.Z_linux_amd64
 ```
 
 The Controller archive contains the Node production deployment, migrations,
 CLI, dashboard, runtime-config example, and a closed `nartctl-release.json`
 identity containing the exact tag, commit, OS, and architecture. The M5
-installer downloads the
-native Host binary, the Linux Guest binary matching each selected Host, and the
-native Linux image-builder archive matching that Host's Docker engine, then
-stages them over SSH. Asset names and embedded
-OS/architecture/version/commit metadata must agree.
+installer downloads the native Host binary, the Linux Guest binary matching
+each selected Host, the native Linux image-builder archive matching that Host's
+Docker engine, and Tower's pinned Firecracker kernel, then stages them over SSH.
+Asset names and embedded OS/architecture/version/commit metadata must agree; the
+kernel separately matches the repository's exact size and digest pin.
 
 There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
 Hosts. M5 receives the Effect CLI inside its Controller archive; m2 and tower

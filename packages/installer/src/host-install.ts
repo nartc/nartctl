@@ -141,22 +141,26 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const hostAssetName = `nartctl-host_${request.tag}_linux_amd64`;
 			const guestAssetName = `nartctl-guest_${request.tag}_linux_amd64`;
 			const builderAssetName = `nartctl-image-builder_${request.tag}_linux_amd64.oci.tar`;
-			const [hostAsset, guestAsset, builderAsset] = yield* Effect.all(
+			const kernelAssetName = `nartctl-kernel_${request.tag}_linux_amd64`;
+			const [hostAsset, guestAsset, builderAsset, kernelAsset] = yield* Effect.all(
 				[
 					downloadVerifiedReleaseAsset(request.source, request.tag, hostAssetName),
 					downloadVerifiedReleaseAsset(request.source, request.tag, guestAssetName),
 					downloadVerifiedReleaseAsset(request.source, request.tag, builderAssetName),
+					downloadVerifiedReleaseAsset(request.source, request.tag, kernelAssetName),
 				],
-				{ concurrency: 3 },
+				{ concurrency: 4 },
 			);
 			if (
 				hostAsset.commit !== guestAsset.commit ||
 				hostAsset.commit !== builderAsset.commit ||
+				hostAsset.commit !== kernelAsset.commit ||
 				hostAsset.tag !== guestAsset.tag ||
-				hostAsset.tag !== builderAsset.tag
+				hostAsset.tag !== builderAsset.tag ||
+				hostAsset.tag !== kernelAsset.tag
 			) {
 				return yield* HostInstallError.make({
-					detail: "Host, Guest, and image-builder assets did not resolve to the same tag commit",
+					detail: "Host, Guest, image-builder, and kernel assets did not resolve to the same tag commit",
 				});
 			}
 			yield* Effect.all(
@@ -181,7 +185,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const fs = yield* FileSystem.FileSystem;
 			const manifestPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-install-" });
 			const manifest = {
-				schemaVersion: 3,
+				schemaVersion: 4,
 				tag: hostAsset.tag,
 				commit: hostAsset.commit,
 				protocolVersion: request.protocolVersion,
@@ -205,12 +209,18 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					size: builderAsset.size,
 					digest: builderAsset.digest,
 				},
+				kernel: {
+					fileName: kernelAsset.assetName,
+					size: kernelAsset.size,
+					digest: kernelAsset.digest,
+				},
 			};
 			yield* fs.writeFileString(manifestPath, `${JSON.stringify(manifest)}\n`);
 			const knownRemoteNames = [
 				hostAsset.assetName,
 				guestAsset.assetName,
 				builderAsset.assetName,
+				kernelAsset.assetName,
 				hostConfig.fileName,
 				"install-manifest.json",
 			];
@@ -249,6 +259,13 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					"stage-image-builder-asset",
 					builderAsset.path,
 					builderAsset.assetName,
+				);
+				yield* scp(
+					executor,
+					request.host,
+					"stage-kernel-asset",
+					kernelAsset.path,
+					kernelAsset.assetName,
 				);
 				yield* scp(
 					executor,

@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+
+import { decodeKernelPin, verifyKernelBytes } from "../kernel/fetch.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const releaseRoot = resolve(repositoryRoot, "dist/release");
@@ -31,6 +34,7 @@ const imageBuilderAssets = ["amd64", "arm64"].map((arch) => ({
 }));
 const expected = [
 	`nartctl-controller_${tag}_darwin_arm64.tar.gz`,
+	`nartctl-kernel_${tag}_linux_amd64`,
 	...binaryAssets.map((asset) => `${asset.name}_${tag}_${asset.os}_${asset.arch}`),
 	...imageBuilderAssets.map((asset) => asset.name),
 ].sort();
@@ -39,6 +43,16 @@ if (JSON.stringify(actual) !== JSON.stringify(expected)) {
 	throw new Error(
 		`Release asset matrix mismatch:\nexpected ${expected.join("\n")}\nactual ${actual.join("\n")}`,
 	);
+}
+
+const kernelPin = decodeKernelPin(
+	JSON.parse(readFileSync(resolve(repositoryRoot, "tooling/kernel/pins.json"), "utf8")),
+);
+const kernelBytes = readFileSync(resolve(releaseRoot, `nartctl-kernel_${tag}_linux_amd64`));
+verifyKernelBytes(kernelPin, kernelBytes);
+const kernelDigest = `sha256:${createHash("sha256").update(kernelBytes).digest("hex")}`;
+if (kernelDigest !== kernelPin.sha256) {
+	throw new Error("Release kernel digest does not match the repository pin");
 }
 for (const name of actual) {
 	if (statSync(resolve(releaseRoot, name)).size === 0) {

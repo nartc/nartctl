@@ -36,7 +36,8 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 		return protocol.ObservedSnapshot{}, errors.New("base-image reconciler configuration is incomplete")
 	}
 	if len(desired.AcceptedWorkOrders) != 0 || len(desired.Sandboxes) != 0 || len(desired.AgentRunIDs) != 0 ||
-		len(desired.ExecutionEpochs) != 0 || len(desired.Cancellations) != 0 || len(desired.InputEnvelopeRefs) != 0 {
+		len(desired.ExecutionEpochs) != 0 || len(desired.Cancellations) != 0 || len(desired.InputEnvelopeRefs) != 0 ||
+		len(desired.SandboxExercises) != 0 {
 		return protocol.ObservedSnapshot{}, errors.New("Host received unsupported desired-state resources")
 	}
 	observed := make([]protocol.ObservedBaseImage, 0, len(desired.BaseImageBuilds))
@@ -66,6 +67,7 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 		LastProducedSequence:     0,
 		LastAcknowledgedSequence: 0,
 		BaseImages:               observed,
+		SandboxExercises:         []protocol.ObservedSandboxExercise{},
 	}, nil
 }
 

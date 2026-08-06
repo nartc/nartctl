@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -16,8 +17,12 @@ import (
 
 	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
+	"github.com/nartc/nartctl/internal/hostreconcile"
 	"github.com/nartc/nartctl/internal/hostsession"
 	"github.com/nartc/nartctl/internal/protocol"
+	"github.com/nartc/nartctl/internal/runner"
+	"github.com/nartc/nartctl/internal/runner/firecracker"
+	"github.com/nartc/nartctl/internal/sandboxexercise"
 )
 
 var (
@@ -121,6 +126,29 @@ func runServe(arguments []string) error {
 	if err != nil {
 		return err
 	}
+	runtimeStateDirectory := filepath.Join(config.Storage.DataDir, "runtime")
+	nativeRuntime, err := firecracker.New(firecracker.Options{
+		FirecrackerPath: config.Firecracker.BinaryPath,
+		StateDir:        runtimeStateDirectory,
+	})
+	if err != nil {
+		return err
+	}
+	exerciseService := sandboxexercise.Service{
+		DataDirectory:   config.Storage.DataDir,
+		KernelImagePath: filepath.Join(filepath.Dir(host.InstalledManifestPath), baseimage.InstalledKernelFileName),
+		Installed: sandboxexercise.InstalledIdentity{
+			Version: currentBuild().Version, Commit: currentBuild().Commit, ProtocolVersion: protocol.Version,
+		},
+		Capacity: ledger,
+		Images: sandboxexercise.InstalledBaseImageResolver{
+			DataDirectory: config.Storage.DataDir,
+		},
+		Disks: runner.FileImageDiskBackend{},
+		Machine: sandboxexercise.FirecrackerMachine{
+			Runtime: nativeRuntime, StateDirectory: runtimeStateDirectory,
+		},
+	}
 	hello := host.NewHello(config, inventory, currentBuild(), bootID)
 	sessionRunner := hostsession.Runner{
 		Client: hostsession.Client{
@@ -132,10 +160,13 @@ func runServe(arguments []string) error {
 		},
 		Hello:  hello,
 		Logger: slog.Default(),
-		Reconciler: baseimage.Reconciler{
-			HostID: hello.HostID, BootID: hello.BootID, Platform: config.Platform,
-			DataDirectory: config.Storage.DataDir, GuestCommit: installed.Commit,
-			GuestProtocol: installed.ProtocolVersion, Builder: baseImageService,
+		Reconciler: hostreconcile.Reconciler{
+			BaseImages: baseimage.Reconciler{
+				HostID: hello.HostID, BootID: hello.BootID, Platform: config.Platform,
+				DataDirectory: config.Storage.DataDir, GuestCommit: installed.Commit,
+				GuestProtocol: installed.ProtocolVersion, Builder: baseImageService,
+			},
+			SandboxExercises: exerciseService,
 		},
 	}
 	return runServices(ctx, cancel, statusService, sessionRunner)

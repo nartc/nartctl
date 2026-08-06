@@ -93,6 +93,11 @@ for (const asset of [
 	cpSync(resolve(repositoryRoot, "dist/bin", asset[1]), resolve(releaseRoot, asset[0]));
 }
 
+cpSync(
+	resolve(repositoryRoot, "dist/kernel/nartctl-kernel-linux-amd64"),
+	resolve(releaseRoot, `nartctl-kernel_${tag}_linux_amd64`),
+);
+
 for (const arch of ["amd64", "arm64"]) {
 	cpSync(
 		resolve(

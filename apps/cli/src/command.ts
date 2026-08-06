@@ -1,9 +1,10 @@
 import {
 	EnrollHostRequest,
 	StartBaseImageBuildRequest,
+	StartSandboxExerciseRequest,
 	UnenrollHostRequest,
 } from "@nartctl/controller-client";
-import { BaseImageBuildId } from "@nartctl/domain";
+import { BaseImageBuildId, SandboxId } from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class CliUsageError extends Schema.TaggedErrorClass<CliUsageError>()("CliUsageError", {
@@ -17,6 +18,8 @@ export const usage = [
 	"  nartctl environment register <file> [--controller <url>]",
 	"  nartctl image build --environment-revision-id <uuid> --host <name> --disk-gib <n> --vcpus <n> --memory-mib <n> [--controller <url>]",
 	"  nartctl image get <build-id> [--controller <url>]",
+	"  nartctl sandbox exercise --base-image-build-id <uuid> [--controller <url>]",
+	"  nartctl sandbox get <exercise-id> [--controller <url>]",
 ].join("\n");
 
 export type CliCommand =
@@ -44,6 +47,16 @@ export type CliCommand =
 			readonly _tag: "GetBaseImageBuild";
 			readonly controllerUrl: URL;
 			readonly buildId: typeof BaseImageBuildId.Type;
+	  }
+	| {
+			readonly _tag: "StartSandboxExercise";
+			readonly controllerUrl: URL;
+			readonly input: StartSandboxExerciseRequest;
+	  }
+	| {
+			readonly _tag: "GetSandboxExercise";
+			readonly controllerUrl: URL;
+			readonly exerciseId: typeof SandboxId.Type;
 	  };
 
 const parseControllerUrl = (value: string | undefined, defaultControllerUrl: URL) =>
@@ -208,6 +221,60 @@ const parseBaseImageGetArguments = Effect.fn("Cli.parseBaseImageGetArguments")(f
 	return command;
 });
 
+const parseSandboxExerciseArguments = Effect.fn("Cli.parseSandboxExerciseArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const values = new Map<string, string>();
+	for (let index = 2; index < arguments_.length; index += 2) {
+		const name = arguments_[index];
+		const value = arguments_[index + 1];
+		if (name === undefined || value === undefined || !name.startsWith("--")) {
+			return yield* CliUsageError.make({ detail: usage });
+		}
+		if (values.has(name)) {
+			return yield* CliUsageError.make({ detail: `duplicate option ${name}` });
+		}
+		values.set(name, value);
+	}
+	for (const name of values.keys()) {
+		if (name !== "--base-image-build-id" && name !== "--controller") {
+			return yield* CliUsageError.make({ detail: `unknown option ${name}` });
+		}
+	}
+	const input = yield* Schema.decodeUnknownEffect(StartSandboxExerciseRequest)(
+		{ baseImageBuildId: values.get("--base-image-build-id") },
+		{ onExcessProperty: "error" },
+	).pipe(Effect.mapError((error) => CliUsageError.make({ detail: error.message })));
+	const controllerUrl = yield* parseControllerUrl(
+		values.get("--controller"),
+		defaultControllerUrl,
+	);
+	const command: CliCommand = { _tag: "StartSandboxExercise", controllerUrl, input };
+	return command;
+});
+
+const parseSandboxGetArguments = Effect.fn("Cli.parseSandboxGetArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const rawExerciseId = arguments_[2];
+	if (
+		rawExerciseId === undefined ||
+		rawExerciseId.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const exerciseId = yield* Schema.decodeUnknownEffect(SandboxId)(rawExerciseId).pipe(
+		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
+	);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
+	const command: CliCommand = { _tag: "GetSandboxExercise", controllerUrl, exerciseId };
+	return command;
+});
+
 export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 	arguments_: ReadonlyArray<string>,
 	defaultControllerUrl: URL = new URL("http://127.0.0.1:7337/"),
@@ -221,6 +288,12 @@ export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 		}
 		if (arguments_[0] === "image" && arguments_[1] === "get") {
 			return yield* parseBaseImageGetArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "sandbox" && arguments_[1] === "exercise") {
+			return yield* parseSandboxExerciseArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "sandbox" && arguments_[1] === "get") {
+			return yield* parseSandboxGetArguments(arguments_, defaultControllerUrl);
 		}
 		return yield* CliUsageError.make({ detail: usage });
 	}

@@ -71,6 +71,10 @@ run = "pnpm run build:image-builder --"
 [tasks."release:build"]
 run = "node tooling/release/build.mjs"
 
+[tasks."release:kernel"]
+description = "Fetch and verify the pinned AMD64 Firecracker guest kernel"
+run = "node tooling/kernel/fetch.mjs"
+
 [tasks."release:verify"]
 run = "node tooling/release/verify.mjs"
 

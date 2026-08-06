@@ -518,6 +518,7 @@ func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build 
 		Host            json.RawMessage `json:"host"`
 		Guest           json.RawMessage `json:"guest"`
 		Builder         json.RawMessage `json:"builder"`
+		Kernel          json.RawMessage `json:"kernel"`
 		BuilderImageID  string          `json:"builderImageId"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(contents))
@@ -528,8 +529,8 @@ func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build 
 	if err := ensureJSONEOF(decoder); err != nil {
 		return imageBuilderProbeResult{}, fmt.Errorf("decode installed release manifest: %w", err)
 	}
-	if manifest.SchemaVersion != 3 {
-		return imageBuilderProbeResult{}, fmt.Errorf("installed release manifest schema is %d, expected 3", manifest.SchemaVersion)
+	if manifest.SchemaVersion != 4 {
+		return imageBuilderProbeResult{}, fmt.Errorf("installed release manifest schema is %d, expected 4", manifest.SchemaVersion)
 	}
 	if manifest.Tag != build.Version || manifest.Commit != build.Commit {
 		return imageBuilderProbeResult{}, errors.New("installed release manifest does not match the running Host build")

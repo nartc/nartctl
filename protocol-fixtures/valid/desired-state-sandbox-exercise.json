@@ -1,0 +1,29 @@
+{
+	"_tag": "DesiredState",
+	"protocolVersion": 3,
+	"incarnationId": "99999999-9999-4999-8999-999999999999",
+	"revision": 2,
+	"acceptedWorkOrders": [],
+	"sandboxes": [],
+	"agentRunIds": [],
+	"executionEpochs": [],
+	"cancellations": [],
+	"inputEnvelopeRefs": [],
+	"baseImageBuilds": [],
+	"sandboxExercises": [
+		{
+			"exerciseId": "33333333-3333-4333-8333-333333333333",
+			"baseImageId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"diskDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"platform": "linux-amd64-firecracker-v1",
+			"preparedImageRevision": "20202020-2020-4020-8020-202020202020",
+			"configuredTemplateRevisionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			"guestVersion": "v0.5.0",
+			"resources": {
+				"vcpus": 2,
+				"memoryMiB": 2048,
+				"diskGiB": 4
+			}
+		}
+	]
+}

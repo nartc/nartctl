@@ -1014,6 +1014,88 @@ Debian source digest, protocol-v2 Guest and builder release `v0.4.2` at commit
 entries, and 78,613,250 unpacked bytes. An independent `sha256sum` of
 `disk.raw` matched the manifest and Controller result exactly.
 
+#### Next Phase 1 Firecracker lifecycle drill (`v0.5.0`)
+
+The next minor release advances the Host protocol to version 3 and the install
+manifest to schema 4. It adds the pinned Firecracker kernel to the immutable
+Host release and adds one Controller-owned Sandbox exercise. The exercise is not
+a general command runner: the operator supplies only a successful base-image
+build ID, and the Host executes one fixed marker-write/cold-boot/marker-read
+proof before destroying the private VM and disk.
+
+The pinned Tower kernel contract is:
+
+| Field | Pinned value |
+| --- | --- |
+| Firecracker compatibility | `v1.15` |
+| Linux kernel | `6.1.155` |
+| Architecture | AMD64 |
+| Release asset | `nartctl-kernel_v0.5.0_linux_amd64` |
+| Size | `44279576` bytes |
+| SHA-256 | `e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2` |
+| Installed path | `/opt/nartctl/current/vmlinux` |
+
+Before installing `v0.5.0`, upgrade Tower's fixed privileged helper to the
+schema-4 build from the exact released source commit. Preserve the existing
+schema-3 helper under a digest-named backup, verify both local and remote
+SHA-256 values, use an atomic root-owned rename, restore the canonical SELinux
+label, and repeat the narrow-sudo proof. Do not stage a schema-4 transaction
+through the schema-3 helper. The exact one-time commands and derived digest are
+captured at the live checkpoint after the release commit exists.
+
+Install M5 and Tower from the same immutable release. For the private repository,
+resolve the read-only Contents token only into each installer process:
+
+```sh
+NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
+  mise run install:m5 -- v0.5.0
+
+NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
+  mise run install:host -- tower v0.5.0
+```
+
+Restart the installed Controller with `nartctl-controller`, confirm `/health`,
+and require Tower to reconnect under protocol 3. Then register reviewed
+Environment revision 4 and construct a fresh protocol-3 base image; the retained
+`v0.4.2`/protocol-2 disk is intentionally incompatible with the new Guest:
+
+```sh
+nartctl environment register \
+  /absolute/path/to/nartctl/deploy/environments/debian-13-slim-v0.5.0.json
+
+nartctl image build \
+  --environment-revision-id abff653a-c6fe-46a2-8ae1-e3350ac7722e \
+  --host tower \
+  --disk-gib 4 \
+  --vcpus 2 \
+  --memory-mib 2048
+
+nartctl image get <build-id>
+```
+
+After the build reports `succeeded`, start and poll only the closed lifecycle
+exercise:
+
+```sh
+nartctl sandbox exercise --base-image-build-id <successful-build-id>
+nartctl sandbox get <exercise-id>
+```
+
+Acceptance requires `status: "succeeded"`, two distinct Guest boot IDs, two
+successful bounded command observations, and decoded stdout equal to
+`nartctl-cold-boot-proof\n` on both boots. Tower must have no running Firecracker
+process and no remaining runtime or writable-disk directory for that exercise;
+its owner-only terminal result remains under
+`/var/lib/nartctl/sandbox-exercises/<exercise-id>.json` for exact replay. The
+Controller must return the same recorded result after restart without asking
+Tower to run it again.
+
+Deleting a shared cached base image is not part of this operator action. The
+separate prepared-source deletion proof remains the next explicit Phase 1
+storage-lifetime gate once prepared-image lifecycle and pruning exist; nartctl
+must never silently delete a reusable base-image cache entry merely to perform
+this exercise.
+
 The approved Tower service identity is the `nartctl` system user and primary
 group, with `/var/lib/nartctl` as its home/state directory,
 `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group. Root owns

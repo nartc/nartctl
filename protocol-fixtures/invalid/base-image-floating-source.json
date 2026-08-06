@@ -1,6 +1,6 @@
 {
 	"_tag": "DesiredState",
-	"protocolVersion": 2,
+	"protocolVersion": 3,
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
 	"revision": 1,
 	"acceptedWorkOrders": [],
@@ -9,6 +9,7 @@
 	"executionEpochs": [],
 	"cancellations": [],
 	"inputEnvelopeRefs": [],
+	"sandboxExercises": [],
 	"baseImageBuilds": [
 		{
 			"buildId": "10101010-1010-4010-8010-101010101010",

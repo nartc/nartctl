@@ -16,7 +16,7 @@ func TestLoadInstalledReleaseRequiresExactRunningBuildAndSchema(t *testing.T) {
 
 	build := installedBuildFixture()
 	path := writeInstalledManifest(t, map[string]any{
-		"schemaVersion":   3,
+		"schemaVersion":   4,
 		"tag":             build.Version,
 		"commit":          build.Commit,
 		"protocolVersion": protocol.Version,
@@ -24,6 +24,7 @@ func TestLoadInstalledReleaseRequiresExactRunningBuildAndSchema(t *testing.T) {
 		"host":            map[string]any{"name": "nartctl-host"},
 		"guest":           map[string]any{"name": "nartctl-guest"},
 		"builder":         map[string]any{"name": "nartctl-image-builder"},
+		"kernel":          map[string]any{"name": "vmlinux"},
 		"builderImageId":  "sha256:" + strings.Repeat("a", 64),
 	})
 
@@ -47,7 +48,7 @@ func TestLoadInstalledReleaseRejectsUnknownFields(t *testing.T) {
 
 	build := installedBuildFixture()
 	path := writeInstalledManifest(t, map[string]any{
-		"schemaVersion":   3,
+		"schemaVersion":   4,
 		"tag":             build.Version,
 		"commit":          build.Commit,
 		"protocolVersion": protocol.Version,
@@ -55,6 +56,7 @@ func TestLoadInstalledReleaseRejectsUnknownFields(t *testing.T) {
 		"host":            map[string]any{},
 		"guest":           map[string]any{},
 		"builder":         map[string]any{},
+		"kernel":          map[string]any{},
 		"builderImageId":  "sha256:" + strings.Repeat("a", 64),
 		"unexpected":      true,
 	})

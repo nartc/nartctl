@@ -19,6 +19,7 @@ const assetNames = [
 	`nartctl-host_${tag}_linux_amd64`,
 	`nartctl-image-builder_${tag}_linux_amd64.oci.tar`,
 	`nartctl-image-builder_${tag}_linux_arm64.oci.tar`,
+	`nartctl-kernel_${tag}_linux_amd64`,
 ];
 
 const jsonResponse = (body, status = 200) =>

@@ -50,7 +50,15 @@ const main = Effect.fn("Cli.main")(function* () {
 	if (command._tag === "StartBaseImageBuild") {
 		return yield* Console.log(JSON.stringify(yield* client.startBaseImageBuild(command.input)));
 	}
-	return yield* Console.log(JSON.stringify(yield* client.getBaseImageBuild(command.buildId)));
+	if (command._tag === "GetBaseImageBuild") {
+		return yield* Console.log(JSON.stringify(yield* client.getBaseImageBuild(command.buildId)));
+	}
+	if (command._tag === "StartSandboxExercise") {
+		return yield* Console.log(
+			JSON.stringify(yield* client.startSandboxExercise(command.input)),
+		);
+	}
+	return yield* Console.log(JSON.stringify(yield* client.getSandboxExercise(command.exerciseId)));
 });
 
 main().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);

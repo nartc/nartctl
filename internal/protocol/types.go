@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	Version                = 2
+	Version                = 3
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
@@ -153,6 +153,41 @@ type ObservedBaseImage struct {
 	Detail                string        `json:"detail"`
 }
 
+type SandboxExerciseIntent struct {
+	ExerciseID                   RandomID        `json:"exerciseId"`
+	BaseImageID                  string          `json:"baseImageId"`
+	DiskDigest                   Sha256Digest    `json:"diskDigest"`
+	Platform                     string          `json:"platform"`
+	PreparedImageRevision        RandomID        `json:"preparedImageRevision"`
+	ConfiguredTemplateRevisionID RandomID        `json:"configuredTemplateRevisionId"`
+	GuestVersion                 string          `json:"guestVersion"`
+	Resources                    ResourceRequest `json:"resources"`
+}
+
+type SandboxCommandOutput struct {
+	Sequence   uint64 `json:"sequence"`
+	Stream     string `json:"stream"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+type SandboxCommandObservation struct {
+	Output          []SandboxCommandOutput `json:"output"`
+	ExitCode        int                    `json:"exitCode"`
+	Signal          string                 `json:"signal,omitempty"`
+	TimedOut        bool                   `json:"timedOut"`
+	OutputTruncated bool                   `json:"outputTruncated"`
+}
+
+type ObservedSandboxExercise struct {
+	ExerciseID       RandomID                   `json:"exerciseId"`
+	Status           string                     `json:"status"`
+	FirstGuestBootID *RandomID                  `json:"firstGuestBootId,omitempty"`
+	ColdGuestBootID  *RandomID                  `json:"coldGuestBootId,omitempty"`
+	FirstCommand     *SandboxCommandObservation `json:"firstCommand,omitempty"`
+	ColdCommand      *SandboxCommandObservation `json:"coldCommand,omitempty"`
+	Detail           string                     `json:"detail"`
+}
+
 type WorkOrder struct {
 	ID                    RandomID          `json:"id"`
 	CreatedAt             Timestamp         `json:"createdAt"`
@@ -199,35 +234,37 @@ type ExecutionEpoch struct {
 }
 
 type DesiredState struct {
-	Tag                string                 `json:"_tag"`
-	ProtocolVersion    int                    `json:"protocolVersion"`
-	IncarnationID      RandomID               `json:"incarnationId"`
-	Revision           uint64                 `json:"revision"`
-	AcceptedWorkOrders []WorkOrder            `json:"acceptedWorkOrders"`
-	Sandboxes          []Sandbox              `json:"sandboxes"`
-	AgentRunIDs        []RandomID             `json:"agentRunIds"`
-	ExecutionEpochs    []ExecutionEpoch       `json:"executionEpochs"`
-	Cancellations      []RandomID             `json:"cancellations"`
-	InputEnvelopeRefs  []string               `json:"inputEnvelopeRefs"`
-	BaseImageBuilds    []BaseImageBuildIntent `json:"baseImageBuilds"`
+	Tag                string                  `json:"_tag"`
+	ProtocolVersion    int                     `json:"protocolVersion"`
+	IncarnationID      RandomID                `json:"incarnationId"`
+	Revision           uint64                  `json:"revision"`
+	AcceptedWorkOrders []WorkOrder             `json:"acceptedWorkOrders"`
+	Sandboxes          []Sandbox               `json:"sandboxes"`
+	AgentRunIDs        []RandomID              `json:"agentRunIds"`
+	ExecutionEpochs    []ExecutionEpoch        `json:"executionEpochs"`
+	Cancellations      []RandomID              `json:"cancellations"`
+	InputEnvelopeRefs  []string                `json:"inputEnvelopeRefs"`
+	BaseImageBuilds    []BaseImageBuildIntent  `json:"baseImageBuilds"`
+	SandboxExercises   []SandboxExerciseIntent `json:"sandboxExercises"`
 }
 
 func (DesiredState) messageTag() string { return "DesiredState" }
 
 type ObservedSnapshot struct {
-	Tag                      string              `json:"_tag"`
-	ProtocolVersion          int                 `json:"protocolVersion"`
-	HostID                   RandomID            `json:"hostId"`
-	BootID                   RandomID            `json:"bootId"`
-	AcceptedWorkOrderIDs     []RandomID          `json:"acceptedWorkOrderIds"`
-	Sandboxes                []Sandbox           `json:"sandboxes"`
-	ExecutionEpochs          []ExecutionEpoch    `json:"executionEpochs"`
-	ActiveProcessIDs         []uint64            `json:"activeProcessIds"`
-	FreeDiskBytes            uint64              `json:"freeDiskBytes"`
-	FirstAvailableSequence   uint64              `json:"firstAvailableSequence"`
-	LastProducedSequence     uint64              `json:"lastProducedSequence"`
-	LastAcknowledgedSequence uint64              `json:"lastAcknowledgedSequence"`
-	BaseImages               []ObservedBaseImage `json:"baseImages"`
+	Tag                      string                    `json:"_tag"`
+	ProtocolVersion          int                       `json:"protocolVersion"`
+	HostID                   RandomID                  `json:"hostId"`
+	BootID                   RandomID                  `json:"bootId"`
+	AcceptedWorkOrderIDs     []RandomID                `json:"acceptedWorkOrderIds"`
+	Sandboxes                []Sandbox                 `json:"sandboxes"`
+	ExecutionEpochs          []ExecutionEpoch          `json:"executionEpochs"`
+	ActiveProcessIDs         []uint64                  `json:"activeProcessIds"`
+	FreeDiskBytes            uint64                    `json:"freeDiskBytes"`
+	FirstAvailableSequence   uint64                    `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64                    `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64                    `json:"lastAcknowledgedSequence"`
+	BaseImages               []ObservedBaseImage       `json:"baseImages"`
+	SandboxExercises         []ObservedSandboxExercise `json:"sandboxExercises"`
 }
 
 func (ObservedSnapshot) messageTag() string { return "ObservedSnapshot" }
@@ -553,8 +590,16 @@ func validate(message Message) error {
 		if value.BaseImages == nil {
 			return errors.New("ObservedSnapshot baseImages must be an array")
 		}
+		if value.SandboxExercises == nil {
+			return errors.New("ObservedSnapshot sandboxExercises must be an array")
+		}
 		for _, image := range value.BaseImages {
 			if err := validateObservedBaseImage(image); err != nil {
+				return err
+			}
+		}
+		for _, exercise := range value.SandboxExercises {
+			if err := validateObservedSandboxExercise(exercise); err != nil {
 				return err
 			}
 		}
@@ -567,8 +612,16 @@ func validate(message Message) error {
 		if value.BaseImageBuilds == nil {
 			return errors.New("DesiredState baseImageBuilds must be an array")
 		}
+		if value.SandboxExercises == nil {
+			return errors.New("DesiredState sandboxExercises must be an array")
+		}
 		for _, build := range value.BaseImageBuilds {
 			if err := validateBaseImageBuildIntent(build); err != nil {
+				return err
+			}
+		}
+		for _, exercise := range value.SandboxExercises {
+			if err := validateSandboxExerciseIntent(exercise); err != nil {
 				return err
 			}
 		}
@@ -576,6 +629,69 @@ func validate(message Message) error {
 		if value.Port == 0 {
 			return errors.New("port must be positive")
 		}
+	}
+	return nil
+}
+
+func validateSandboxExerciseIntent(exercise SandboxExerciseIntent) error {
+	if !baseImageIDPattern.MatchString(exercise.BaseImageID) {
+		return errors.New("Sandbox exercise base-image ID is invalid")
+	}
+	if exercise.Platform != "linux-amd64-firecracker-v1" {
+		return fmt.Errorf("unsupported Sandbox exercise platform %q", exercise.Platform)
+	}
+	if !releaseVersionPattern.MatchString(exercise.GuestVersion) {
+		return errors.New("Sandbox exercise Guest version is invalid")
+	}
+	if exercise.Resources.VCPUs == 0 || exercise.Resources.MemoryMiB == 0 || exercise.Resources.DiskGiB == 0 {
+		return errors.New("Sandbox exercise resources must be positive")
+	}
+	return nil
+}
+
+func validateObservedSandboxExercise(exercise ObservedSandboxExercise) error {
+	if exercise.Detail == "" || len(exercise.Detail) > 4096 {
+		return errors.New("observed Sandbox exercise detail is empty or exceeds 4096 bytes")
+	}
+	switch exercise.Status {
+	case "succeeded":
+		if exercise.FirstGuestBootID == nil || exercise.ColdGuestBootID == nil || exercise.FirstCommand == nil || exercise.ColdCommand == nil {
+			return errors.New("successful Sandbox exercise is missing boot or command evidence")
+		}
+		if *exercise.FirstGuestBootID == *exercise.ColdGuestBootID {
+			return errors.New("successful Sandbox exercise reused a Guest boot ID")
+		}
+		if err := validateSandboxCommandObservation(*exercise.FirstCommand); err != nil {
+			return fmt.Errorf("invalid first-boot command observation: %w", err)
+		}
+		if err := validateSandboxCommandObservation(*exercise.ColdCommand); err != nil {
+			return fmt.Errorf("invalid cold-boot command observation: %w", err)
+		}
+	case "failed":
+		if exercise.FirstGuestBootID != nil || exercise.ColdGuestBootID != nil || exercise.FirstCommand != nil || exercise.ColdCommand != nil {
+			return errors.New("failed Sandbox exercise contains success evidence")
+		}
+	default:
+		return fmt.Errorf("unsupported observed Sandbox exercise status %q", exercise.Status)
+	}
+	return nil
+}
+
+func validateSandboxCommandObservation(command SandboxCommandObservation) error {
+	if command.Output == nil {
+		return errors.New("Sandbox command output must be an array")
+	}
+	for index, output := range command.Output {
+		if output.Sequence != uint64(index+1) || (output.Stream != "stdout" && output.Stream != "stderr") {
+			return errors.New("Sandbox command output sequence or stream is invalid")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(output.DataBase64)
+		if err != nil || len(decoded) == 0 || len(decoded) > MaxGuestCommandChunkBytes {
+			return errors.New("Sandbox command output is not nonempty bounded base64 data")
+		}
+	}
+	if command.ExitCode != 0 || command.TimedOut || command.OutputTruncated || command.Signal != "" {
+		return errors.New("Sandbox exercise command did not complete successfully")
 	}
 	return nil
 }
