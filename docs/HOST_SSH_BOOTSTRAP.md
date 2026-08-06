@@ -970,6 +970,50 @@ build request once: it receives a new request ID but must return the same
 content-addressed `baseImageId` with `cached: true` after validating the retained
 manifest and disk.
 
+The first live revision-2 request exposed a Docker 29 compatibility boundary:
+an image with no labels can omit `Config.Labels` rather than returning an empty
+map. Release `v0.4.2` accepts that valid representation while retaining strict
+label validation for the nartctl builder image. Because the Host deliberately
+requires the requested Guest version to match its active release, the retry uses
+reviewed revision 3 from
+`deploy/environments/debian-13-slim-v0.4.2.json`. It preserves the Environment,
+source image, platform, resources, and empty preparation list; only the immutable
+revision identity and requested Guest release advance. Register revision 3 and
+submit a new build rather than retrying the terminally failed build ID:
+
+```sh
+nartctl environment register \
+  /absolute/path/to/nartctl/deploy/environments/debian-13-slim-v0.4.2.json
+
+nartctl image build \
+  --environment-revision-id fd811085-595e-43af-a858-3824155d0f60 \
+  --host tower \
+  --disk-gib 4 \
+  --vcpus 2 \
+  --memory-mib 2048
+```
+
+#### Tower v0.4.2 base-image checkpoint
+
+The revision-3 live drill completed successfully against Tower. Build
+`603d63d4-145c-4d4d-8cba-f3caf0a4aed5` published base image
+`c37f55206383c3de943c6922b75637bfa925f87755c603c88aae805f73a729c6`
+with disk digest
+`sha256:3692ffc721d0bc129c55611453eed926967369b62eaf86543812217ebf808268`.
+The identical second request, build
+`8b6c5b74-800b-4316-9d21-2f05abd26b8c`, returned the same identities with
+`cached: true` after validating the retained artifact.
+
+Tower stores the result at
+`/var/lib/nartctl/images/base/c37f55206383c3de943c6922b75637bfa925f87755c603c88aae805f73a729c6`.
+The directory is owned by `nartctl:nartctl` with mode `0700`; its
+`manifest.json` and 4-GiB `disk.raw` are owned by the same service identity with
+mode `0600`. The manifest records format `nartctl-base-image-v1`, the pinned
+Debian source digest, protocol-v2 Guest and builder release `v0.4.2` at commit
+`c60141a4a8ec2fdbfc2a99053a724bf4386dc894`, an ext4 disk, 3,265 rootfs
+entries, and 78,613,250 unpacked bytes. An independent `sha256sum` of
+`disk.raw` matched the manifest and Controller result exactly.
+
 The approved Tower service identity is the `nartctl` system user and primary
 group, with `/var/lib/nartctl` as its home/state directory,
 `/usr/sbin/nologin` as its shell, and `kvm` as a supplementary group. Root owns

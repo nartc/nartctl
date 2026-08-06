@@ -8,7 +8,7 @@ it.effect("decodes the reviewed Tower Environment revision", () =>
 	Effect.gen(function* () {
 		const encoded = yield* Effect.promise(() =>
 			readFile(
-				new URL("../../../deploy/environments/debian-13-slim-v0.4.1.json", import.meta.url),
+				new URL("../../../deploy/environments/debian-13-slim-v0.4.2.json", import.meta.url),
 				"utf8",
 			),
 		);
@@ -18,8 +18,8 @@ it.effect("decodes the reviewed Tower Environment revision", () =>
 			{ onExcessProperty: "error" },
 		);
 
-		assert.strictEqual(environment.revision, 2);
+		assert.strictEqual(environment.revision, 3);
 		assert.lengthOf(environment.variants, 1);
-		assert.strictEqual(environment.variants[0]?.guestVersion, "v0.4.1");
+		assert.strictEqual(environment.variants[0]?.guestVersion, "v0.4.2");
 	}),
 );
