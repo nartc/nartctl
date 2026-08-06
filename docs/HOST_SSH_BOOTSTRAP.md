@@ -1117,7 +1117,12 @@ Release `v0.5.1` at commit
 `b1e26e75598885b327d069d2d4301e286a1842de` was installed on M5 and Tower.
 Tower started Host PID `108780` with protocol 3, builder image
 `sha256:8943d7882e760241bc70b4ed5392e7f558caf5460b7bf088e395e84f81df4e26`,
-and no install warnings. Environment revision 5
+and no install warnings. The schema-4 privileged helper remained
+`/usr/local/libexec/nartctl-install-host` with SHA-256
+`0afb5229b1b592f6f32e2c0b8fe71fecf94cb1074786467184808fb79242e507`;
+the retained schema-3 helper has SHA-256
+`e7f28f86256efef38cdb407ab7d1b389c37c9289a4e92e5712ff04f3fafb175d`.
+Environment revision 5
 `f6e7df9c-34cb-4cb1-a89c-782b38735d6b` produced uncached base-image build
 `67b469ae-f93e-4ed6-ad15-2cc9b39bb02c`, base-image ID
 `c15ff327bef9de6c0296fee1d206df3aea666542172bfb41b0910b44f83364ee`,

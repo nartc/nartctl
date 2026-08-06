@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diagnose nartctl Host"
+  short_description: "Inspect Host, VM, and exercise diagnostics safely"
+  default_prompt: "Use $nartctl-host-diagnostics to inspect a nartctl Host, active VM console, or completed exercise evidence."

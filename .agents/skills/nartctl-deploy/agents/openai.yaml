@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deploy nartctl Release"
+  short_description: "Install and verify matched M5 and Host releases"
+  default_prompt: "Use $nartctl-deploy to install and verify one immutable nartctl release on M5 and a selected Host."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release nartctl"
+  short_description: "Verify CI and publish an immutable release"
+  default_prompt: "Use $nartctl-release to monitor exact-commit CI and publish the requested immutable nartctl release."

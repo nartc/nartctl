@@ -1,0 +1,4 @@
+interface:
+  display_name: "Run Firecracker Exercise"
+  short_description: "Build and verify the live cold-boot lifecycle"
+  default_prompt: "Use $nartctl-firecracker-exercise to run and verify a live nartctl cold-boot lifecycle exercise."
