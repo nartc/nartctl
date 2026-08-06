@@ -25,7 +25,7 @@ func (runner *recordingRunner) Run(_ context.Context, program string, arguments 
 		if runner.inspectResponse != nil {
 			return runner.inspectResponse, nil
 		}
-		return []byte(`{"id":"sha256:2222222222222222222222222222222222222222222222222222222222222222","repoDigests":["registry.example/base@sha256:1111111111111111111111111111111111111111111111111111111111111111"],"os":"linux","architecture":"amd64","labels":{}}`), nil
+		return []byte(`{"id":"sha256:2222222222222222222222222222222222222222222222222222222222222222","repoDigests":["registry.example/base@sha256:1111111111111111111111111111111111111111111111111111111111111111"],"os":"linux","architecture":"amd64","labels":null}`), nil
 	}
 	return []byte("ok"), nil
 }
@@ -115,6 +115,13 @@ func TestDockerEngineUsesExactPullAndClosedInspectShape(t *testing.T) {
 	assertArgumentsContainInOrder(t, runner.calls[1].arguments,
 		"--host", engine.Host, "image", "inspect", "--format",
 	)
+	format := runner.calls[1].arguments[len(runner.calls[1].arguments)-2]
+	if !strings.Contains(format, `index .Config "Labels"`) || strings.Contains(format, ".Config.Labels") {
+		t.Fatalf("inspect does not tolerate an image without a Labels key: %s", format)
+	}
+	if identity.Labels != nil {
+		t.Fatalf("unlabeled source image returned labels: %#v", identity.Labels)
+	}
 }
 
 func TestDockerEngineBuilderRunHasNoNetworkSocketOrWritableInput(t *testing.T) {

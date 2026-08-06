@@ -540,7 +540,7 @@ func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build 
 
 	probeCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
 	defer cancel()
-	format := `{"id":{{json .Id}},"labels":{{json .Config.Labels}}}`
+	format := `{"id":{{json .Id}},"labels":{{json (index .Config "Labels")}}}`
 	command := exec.CommandContext(
 		probeCtx,
 		config.BinaryPath,

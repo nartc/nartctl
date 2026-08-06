@@ -193,7 +193,7 @@ func (engine DockerEngine) run(ctx context.Context, arguments ...string) ([]byte
 }
 
 func (engine DockerEngine) inspect(ctx context.Context, image string) (ImageIdentity, error) {
-	format := `{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"os":{{json .Os}},"architecture":{{json .Architecture}},"labels":{{json .Config.Labels}}}`
+	format := `{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"os":{{json .Os}},"architecture":{{json .Architecture}},"labels":{{json (index .Config "Labels")}}}`
 	output, err := engine.run(ctx, "image", "inspect", "--format", format, image)
 	if err != nil {
 		return ImageIdentity{}, err
