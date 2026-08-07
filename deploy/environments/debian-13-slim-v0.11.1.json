@@ -8,7 +8,7 @@
 			"platform": "linux-amd64-firecracker-v1",
 			"baseImageSource": "docker.io/library/debian",
 			"baseImageDigest": "sha256:32ccbb2ff8fdcb839bbe9c03c33e4e962b51fe8859249f821638d674b0b88d66",
-			"guestVersion": "v0.10.1",
+			"guestVersion": "v0.11.1",
 			"preparation": []
 		}
 	]
