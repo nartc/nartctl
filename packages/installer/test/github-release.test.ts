@@ -270,15 +270,16 @@ describe("immutable GitHub release downloads", () => {
 });
 
 describe("embedded binary metadata", () => {
-	it.effect("accepts exact name, version, commit, OS, and architecture", () =>
+	it.effect("accepts exact release, protocol, OS, and architecture identity", () =>
 		Effect.gen(function* () {
 			const fs = yield* FileSystem.FileSystem;
 			const path = yield* fs.makeTempFileScoped({ prefix: "nartctl-binary-" });
 			const metadata = {
-				format: "nartctl-binary-v1",
+				format: "nartctl-binary-v2",
 				name: "nartctl-host",
 				version: tag,
 				commit,
+				protocolVersion: 5,
 				os: "linux",
 				arch: "amd64",
 			};
@@ -307,10 +308,11 @@ describe("embedded binary metadata", () => {
 				path,
 				new TextEncoder().encode(
 					`${binaryMetadataMarker}${JSON.stringify({
-						format: "nartctl-binary-v1",
+						format: "nartctl-binary-v2",
 						name: "nartctl-host",
 						version: tag,
 						commit,
+						protocolVersion: 5,
 						os: "darwin",
 						arch: "arm64",
 					})}\n`,

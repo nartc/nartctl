@@ -7,6 +7,16 @@ import { decodeKernelPin, verifyKernelBytes } from "../kernel/fetch.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const releaseRoot = resolve(repositoryRoot, "dist/release");
+const protocolContract = JSON.parse(
+	readFileSync(resolve(repositoryRoot, "protocol-fixtures/cases.json"), "utf8"),
+);
+if (
+	!Number.isSafeInteger(protocolContract.protocolVersion) ||
+	protocolContract.protocolVersion <= 0
+) {
+	throw new Error("Protocol fixture version must be a positive safe integer");
+}
+const protocolVersion = protocolContract.protocolVersion;
 
 const capture = (args) => {
 	const result = spawnSync("git", args, { cwd: repositoryRoot, encoding: "utf8" });
@@ -74,10 +84,11 @@ for (const asset of binaryAssets) {
 	}
 	const metadata = JSON.parse(trailer.slice(payloadStart, payloadEnd));
 	const expectedMetadata = {
-		format: "nartctl-binary-v1",
+		format: "nartctl-binary-v2",
 		name: asset.name,
 		version: tag,
 		commit,
+		protocolVersion,
 		os: asset.os,
 		arch: asset.arch,
 	};

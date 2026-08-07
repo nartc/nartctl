@@ -126,12 +126,13 @@ func ValidateBuilderIdentity(identity BuilderIdentity) error {
 
 func ExpectedGuestMetadata(request Request) release.BinaryMetadata {
 	return release.BinaryMetadata{
-		Format:  "nartctl-binary-v1",
-		Name:    "nartctl-guest",
-		Version: request.GuestVersion,
-		Commit:  request.GuestCommit,
-		OS:      "linux",
-		Arch:    request.Architecture,
+		Format:          release.BinaryMetadataFormat,
+		Name:            "nartctl-guest",
+		Version:         request.GuestVersion,
+		Commit:          request.GuestCommit,
+		ProtocolVersion: request.GuestProtocolVersion,
+		OS:              "linux",
+		Arch:            request.Architecture,
 	}
 }
 

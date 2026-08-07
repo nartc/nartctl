@@ -1483,9 +1483,10 @@ selected source commit instead of rerunning `mise run check`, Playwright, and
 the ordinary build. It still runs the supported release build matrix because CI
 uses `dev` metadata while the semantic version selected at dispatch must be
 embedded in every published binary. The release-only verifier checks asset
-names, archive contents, version, and commit. Immediately before publication
-the workflow confirms that the selected commit is still remote `main`. The REST
-publisher rejects an existing version tag or release, creates a draft release
+names, archive contents, version, commit, and protocol version. Immediately
+before publication the workflow confirms that the selected commit is still
+remote `main`. The REST publisher rejects an existing version tag or release,
+creates a draft release
 whose new tag targets the exact verified commit, uploads the complete matrix,
 verifies that tag resolution, and then publishes. Enable GitHub release
 immutability for the repository. The workflow never edits an already published
@@ -1510,7 +1511,10 @@ identity containing the exact tag, commit, OS, and architecture. The M5
 installer downloads the native Host binary, the Linux Guest binary matching
 each selected Host, the native Linux image-builder archive matching that Host's
 Docker engine, and Tower's pinned Firecracker kernel, then stages them over SSH.
-Asset names and embedded OS/architecture/version/commit metadata must agree; the
+Asset names and embedded OS/architecture/version/commit/protocol metadata must
+agree. The Host installer derives the staged installation protocol from the
+verified Host and Guest binary metadata and requires both binaries to match; it
+never supplies that value from a separately maintained installer constant. The
 kernel separately matches the repository's exact size and digest pin.
 
 There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
@@ -1532,9 +1536,9 @@ requested `tag_name`, `immutable: true`, an exact asset name, expected size, and
 a nonempty `digest` in `sha256:<hex>` form. The installer downloads that asset
 over HTTPS, hashes the received bytes with Node's standard `crypto` module, and
 rejects any mismatch before unpacking or copying. It then validates embedded
-OS/architecture/version/commit metadata. There is no `latest` URL, floating
-release channel, startup self-update, unverified `curl | sh`, parallel checksum
-manifest, or separate provenance-verification system.
+OS/architecture/version/commit/protocol metadata. There is no `latest` URL,
+floating release channel, startup self-update, unverified `curl | sh`, parallel
+checksum manifest, or separate provenance-verification system.
 
 `install:host` runs only on M5. After verification it copies the exact Host,
 Guest, and matching image-builder assets plus the named Host's reviewed

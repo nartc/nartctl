@@ -238,8 +238,8 @@ func makeServiceFixture(t *testing.T) (Service, *fakeEngine, *host.CapacityLedge
 	root := t.TempDir()
 	guestPath := filepath.Join(root, "nartctl-guest")
 	metadata := release.BinaryMetadata{
-		Format: "nartctl-binary-v1", Name: "nartctl-guest", Version: baseTestVersion,
-		Commit: baseTestCommit, OS: "linux", Arch: "amd64",
+		Format: release.BinaryMetadataFormat, Name: "nartctl-guest", Version: baseTestVersion,
+		Commit: baseTestCommit, ProtocolVersion: 1, OS: "linux", Arch: "amd64",
 	}
 	metadataBody, err := json.Marshal(metadata)
 	if err != nil {

@@ -42,7 +42,6 @@ const RemoteInstallResponse = Schema.Struct({
 export interface LinuxHostInstallRequest {
 	readonly host: string;
 	readonly hostConfigPath: string;
-	readonly protocolVersion: number;
 	readonly source: GitHubReleaseSource;
 	readonly tag: string;
 }
@@ -132,9 +131,6 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 	if (!hostNamePattern.test(request.host)) {
 		return yield* HostInstallError.make({ detail: `Invalid SSH Host ${request.host}` });
 	}
-	if (!Number.isSafeInteger(request.protocolVersion) || request.protocolVersion <= 0) {
-		return yield* HostInstallError.make({ detail: "Protocol version must be positive" });
-	}
 	return yield* Effect.scoped(
 		Effect.gen(function* () {
 			const hostConfig = yield* prepareHostConfig(request.hostConfigPath);
@@ -163,7 +159,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					detail: "Host, Guest, image-builder, and kernel assets did not resolve to the same tag commit",
 				});
 			}
-			yield* Effect.all(
+			const [hostMetadata, guestMetadata] = yield* Effect.all(
 				[
 					verifyBinaryMetadata(hostAsset.path, hostAsset.assetName, {
 						name: "nartctl-host",
@@ -182,13 +178,19 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 				],
 				{ concurrency: 2 },
 			);
+			if (hostMetadata.protocolVersion !== guestMetadata.protocolVersion) {
+				return yield* HostInstallError.make({
+					detail: "Host and Guest binary protocol versions do not match",
+				});
+			}
+			const protocolVersion = hostMetadata.protocolVersion;
 			const fs = yield* FileSystem.FileSystem;
 			const manifestPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-install-" });
 			const manifest = {
 				schemaVersion: 4,
 				tag: hostAsset.tag,
 				commit: hostAsset.commit,
-				protocolVersion: request.protocolVersion,
+				protocolVersion,
 				config: {
 					fileName: hostConfig.fileName,
 					size: hostConfig.size,
@@ -307,7 +309,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 					response.result.configDigest !== hostConfig.digest ||
 					response.result.status.build.version !== request.tag ||
 					response.result.status.build.commit !== hostAsset.commit ||
-					response.result.status.protocolVersion !== request.protocolVersion
+					response.result.status.protocolVersion !== protocolVersion
 				) {
 					return yield* HostInstallError.make({
 						detail: "Remote helper returned an incompatible activation result",

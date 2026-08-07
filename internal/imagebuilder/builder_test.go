@@ -225,8 +225,8 @@ func makeBuilderFixture(t *testing.T, entries []tarFixtureEntry) builderFixture 
 	writeTarFixture(t, archivePath, entries)
 	guestPath := filepath.Join(root, "nartctl-guest")
 	guestPayload := append([]byte("fixture-guest"), metadataTrailer(t, release.BinaryMetadata{
-		Format: "nartctl-binary-v1", Name: "nartctl-guest", Version: testVersion,
-		Commit: testCommit, OS: "linux", Arch: "amd64",
+		Format: release.BinaryMetadataFormat, Name: "nartctl-guest", Version: testVersion,
+		Commit: testCommit, ProtocolVersion: 1, OS: "linux", Arch: "amd64",
 	})...)
 	if err := os.WriteFile(guestPath, guestPayload, 0o555); err != nil {
 		t.Fatal(err)

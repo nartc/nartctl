@@ -465,12 +465,13 @@ func assertConfigurationContentsWithMode(t *testing.T, path, expected string, ex
 func writeBinary(t *testing.T, directory, fileName, name string) StagedAsset {
 	t.Helper()
 	metadata := release.BinaryMetadata{
-		Format:  "nartctl-binary-v1",
-		Name:    name,
-		Version: testTag,
-		Commit:  testCommit,
-		OS:      "linux",
-		Arch:    "amd64",
+		Format:          release.BinaryMetadataFormat,
+		Name:            name,
+		Version:         testTag,
+		Commit:          testCommit,
+		ProtocolVersion: 1,
+		OS:              "linux",
+		Arch:            "amd64",
 	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {

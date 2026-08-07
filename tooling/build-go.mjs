@@ -1,10 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const outputRoot = resolve(repositoryRoot, "dist");
 const binaryRoot = resolve(outputRoot, "bin");
+const protocolContract = JSON.parse(
+	readFileSync(resolve(repositoryRoot, "protocol-fixtures/cases.json"), "utf8"),
+);
+if (
+	!Number.isSafeInteger(protocolContract.protocolVersion) ||
+	protocolContract.protocolVersion <= 0
+) {
+	throw new Error("Protocol fixture version must be a positive safe integer");
+}
+const protocolVersion = protocolContract.protocolVersion;
 
 const run = (command, args, options = {}) => {
 	const result = spawnSync(command, args, {
@@ -52,10 +62,11 @@ for (const target of [
 		appendFileSync(
 			binaryPath,
 			`\nNARTCTL_METADATA_V1:${JSON.stringify({
-				format: "nartctl-binary-v1",
+				format: "nartctl-binary-v2",
 				name: target.command,
 				version,
 				commit,
+				protocolVersion,
 				os: target.os,
 				arch: target.arch,
 			})}\n`,

@@ -12,6 +12,7 @@ import (
 
 const (
 	BinaryMetadataMarker       = "NARTCTL_METADATA_V1:"
+	BinaryMetadataFormat       = "nartctl-binary-v2"
 	MaximumMetadataTrailerSize = 4096
 )
 
@@ -21,12 +22,13 @@ var (
 )
 
 type BinaryMetadata struct {
-	Format  string `json:"format"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
+	Format          string `json:"format"`
+	Name            string `json:"name"`
+	Version         string `json:"version"`
+	Commit          string `json:"commit"`
+	ProtocolVersion int    `json:"protocolVersion"`
+	OS              string `json:"os"`
+	Arch            string `json:"arch"`
 }
 
 func ReadBinaryMetadata(file *os.File) (BinaryMetadata, error) {
@@ -72,7 +74,7 @@ func ReadBinaryMetadata(file *os.File) (BinaryMetadata, error) {
 }
 
 func ValidateBinaryMetadata(metadata BinaryMetadata) error {
-	if metadata.Format != "nartctl-binary-v1" {
+	if metadata.Format != BinaryMetadataFormat {
 		return fmt.Errorf("unsupported binary metadata format %q", metadata.Format)
 	}
 	if metadata.Name != "nartctl-host" && metadata.Name != "nartctl-guest" {
@@ -83,6 +85,9 @@ func ValidateBinaryMetadata(metadata BinaryMetadata) error {
 	}
 	if !gitCommitPattern.MatchString(metadata.Commit) {
 		return fmt.Errorf("invalid binary Git commit %q", metadata.Commit)
+	}
+	if metadata.ProtocolVersion <= 0 {
+		return fmt.Errorf("invalid binary protocol version %d", metadata.ProtocolVersion)
 	}
 	if metadata.OS != "linux" && metadata.OS != "darwin" {
 		return fmt.Errorf("unsupported binary operating system %q", metadata.OS)

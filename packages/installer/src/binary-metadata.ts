@@ -6,10 +6,11 @@ export const binaryMetadataMarker = "NARTCTL_METADATA_V1:";
 const maximumMetadataTrailerBytes = 4096;
 
 export const BinaryMetadata = Schema.Struct({
-	format: Schema.Literal("nartctl-binary-v1"),
+	format: Schema.Literal("nartctl-binary-v2"),
 	name: Schema.Literals(["nartctl-host", "nartctl-guest"]),
 	version: ReleaseTag,
 	commit: GitCommit,
+	protocolVersion: Schema.Int.check(Schema.isGreaterThan(0)),
 	os: Schema.Literals(["darwin", "linux"]),
 	arch: Schema.Literals(["amd64", "arm64"]),
 });

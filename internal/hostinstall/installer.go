@@ -149,14 +149,14 @@ func (installer Installer) Install(ctx context.Context) (result Result, resultEr
 	}()
 
 	if err := copyAndVerifyAsset(stagingRoot, manifest.Host, publishDirectory, "nartctl-host", release.BinaryMetadata{
-		Format: "nartctl-binary-v1", Name: "nartctl-host", Version: manifest.Tag,
-		Commit: manifest.Commit, OS: "linux", Arch: "amd64",
+		Format: release.BinaryMetadataFormat, Name: "nartctl-host", Version: manifest.Tag,
+		Commit: manifest.Commit, ProtocolVersion: manifest.ProtocolVersion, OS: "linux", Arch: "amd64",
 	}); err != nil {
 		return Result{}, err
 	}
 	if err := copyAndVerifyAsset(stagingRoot, manifest.Guest, publishDirectory, "nartctl-guest", release.BinaryMetadata{
-		Format: "nartctl-binary-v1", Name: "nartctl-guest", Version: manifest.Tag,
-		Commit: manifest.Commit, OS: "linux", Arch: "amd64",
+		Format: release.BinaryMetadataFormat, Name: "nartctl-guest", Version: manifest.Tag,
+		Commit: manifest.Commit, ProtocolVersion: manifest.ProtocolVersion, OS: "linux", Arch: "amd64",
 	}); err != nil {
 		return Result{}, err
 	}

@@ -823,6 +823,13 @@ archives may add service-file templates and installation metadata, but they do
 not bundle Docker, Tailscale, 1Password, the Firecracker VMM/Jailer, vfkit, or
 other machine prerequisites.
 
+Host and Guest release binaries embed a closed identity containing their exact
+tag, commit, OS, architecture, and protocol version. The M5 installer derives
+the remote installation manifest's protocol from those digest-verified
+identities and requires the Host and Guest values to match. Protocol identity is
+therefore part of the immutable release contract rather than a manual installer
+setting.
+
 Repository release immutability is enabled. The release workflow publishes the
 complete asset matrix once from an exact tag by calling GitHub's REST API. It
 uses the workflow's ephemeral `GITHUB_TOKEN` for repository and Actions reads,
