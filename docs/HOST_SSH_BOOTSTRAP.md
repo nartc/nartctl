@@ -1214,6 +1214,28 @@ reboot or Host-service interruption while a VM is active was deliberately not
 performed here, so the changed-boot stale-process fencing remains covered by
 the deterministic recovery tests rather than claimed as a live proof.
 
+#### Binary-metadata-v2 helper transition (`v0.8.2`)
+
+Release `v0.8.1` added the closed `nartctl-binary-v2` Host/Guest identity with
+an embedded `protocolVersion`, but its install manifest incorrectly remained at
+schema 4. Tower's existing schema-4 helper rejected the additional field while
+verifying the unpublished Host with `json: unknown field "protocolVersion"`.
+The rejection occurred before publication or activation, leaving Tower healthy
+on `v0.7.0`. Do not bypass that strict decoder or retry `v0.8.1`.
+
+Release `v0.8.2` at commit
+`58ae5c45d375722b044c83a903d8d65c7aa19d02` advances the privileged install
+manifest to schema 5. Schema 5 explicitly covers the binary-metadata-v2 format
+and requires the helper to verify matching positive Host and Guest protocol
+versions. The clean exact-tag schema-5 helper is a static Linux AMD64 ELF with
+SHA-256
+`c8a58da99a04c7bd202670aa66c6129ae9975113042573af2233175c451fe702`.
+Preserve the installed schema-4 helper, whose recorded SHA-256 is
+`0afb5229b1b592f6f32e2c0b8fe71fecf94cb1074786467184808fb79242e507`,
+under a digest-named schema-4 backup before atomically installing the schema-5
+binary. Restore the canonical SELinux label and repeat the narrow-sudo proof.
+Only then may the v0.8.2 application transaction be staged.
+
 During a running exercise, Firecracker stdout, stderr, and the Guest serial
 console are appended to
 `/var/lib/nartctl/runtime/sandboxes/<exercise-id>/console.log`. The current
