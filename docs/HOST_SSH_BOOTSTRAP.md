@@ -1236,6 +1236,32 @@ under a digest-named schema-4 backup before atomically installing the schema-5
 binary. Restore the canonical SELinux label and repeat the narrow-sudo proof.
 Only then may the v0.8.2 application transaction be staged.
 
+The live schema-5 helper upgrade preserved the prior helper at
+`/usr/local/libexec/nartctl-install-host.schema-v4-0afb5229`. Both files are
+root-owned executable static Linux AMD64 binaries with canonical `usr_t`
+labels, and their SHA-256 values match the two digests above. After invalidating
+the ordinary sudo timestamp, the fixed helper still ran without a password and
+rejected empty staging, while unrelated passwordless sudo remained denied.
+
+The subsequent v0.8.2 application transaction exposed a second duplicate
+schema literal: the privileged helper published schema 5 successfully, but the
+Host image-builder readiness and base-image readers still required schema 4.
+The Host never became ready, and the transaction restored healthy v0.7.0. Do
+not retry v0.8.2.
+
+Release `v0.8.3` at commit
+`3e68745cfdab3ac49045fa93cbdd54bde60785a2` makes the privileged publisher,
+Host readiness, and base-image loader consume one shared Go schema constant.
+The live transaction activated Tower PID `219856` with protocol 5, schema-5
+installed manifest, builder image
+`sha256:147de9ebc3fc3138a947661cdda6cadb1eafecb39fb1e0f0679813fc37c6b787`,
+configuration digest
+`sha256:62f6ebfca005f5eba41670d9c2ed5674f3ddca293291e34454238384ba987bf4`,
+and no warnings. The service is loaded, active, running, and enabled; fixed
+installer staging is empty. M5 Controller v0.8.3 started incarnation
+`9f6c744f-c7e5-4f74-a33a-64886ba936c5`, and Tower authenticated that exact
+Controller incarnation as pinned node `nibEFqbuvF11CNTRL`.
+
 During a running exercise, Firecracker stdout, stderr, and the Guest serial
 console are appended to
 `/var/lib/nartctl/runtime/sandboxes/<exercise-id>/console.log`. The current
