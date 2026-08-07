@@ -721,9 +721,40 @@ in SQLite in the same transaction that marks the session synchronized. A new
 connection keeps the last accepted inventory visible while its replacement is
 awaiting validation. Unknown local names, non-regular disks, corrupt runtime
 state, inconsistent process evidence, and duplicate IDs fail closed. This
-increment does not adopt, boot, stop, or delete local state; accepted-work and
-execution-epoch import, restore classification, VMM adoption, and disk cold-boot
-recovery build on this evidence later.
+increment does not adopt, boot, stop, or delete local state.
+
+The Controller now derives an explainable Sandbox recovery plan from its own
+desired Sandbox collection and the accepted Host inventory. Each unioned
+Sandbox ID receives exactly one disposition: `adopt-running`,
+`cold-boot-disk`, `retain-parked`, `preserve-unrecognized`, or `blocked`, plus a
+human-readable reason. Duplicate IDs and cross-Host desired records fail the
+resync closed. Plans carry the matching Host boot ID and Controller incarnation
+ID and replace their prior rows in the same SQLite transaction as inventory and
+the `synchronized` marker. A new connection therefore keeps the last accepted
+plan visible until its replacement snapshot validates.
+
+The Controller persists its general-purpose Sandbox desired state separately
+from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
+immutable; exact writes are idempotent; changed content must advance the
+per-Sandbox desired revision; and each accepted change advances the shared
+per-Host desired-state revision. The Host session reads that collection once
+after accepting observations, uses the same values for recovery planning, and
+sends them in the following `reconcile` message. There is intentionally no
+operator creation endpoint yet because WorkOrder placement does not exist; the
+table is the source-of-truth boundary that placement will write later. Empty
+desired state still causes Host-only state to be planned as
+`preserve-unrecognized`; Host-reported state is never promoted into Controller
+desire. Planning remains read-only. Accepted-work and execution-epoch import,
+plan execution, VMM adoption, and disk cold-boot execution build on this
+evidence later.
+
+The current owner inspection surface is `nartctl recovery get <host>`. It reads
+the enrolled Host and its current resync state from the Controller's loopback
+API. During a replacement resync it honestly reports `awaiting-snapshot` while
+retaining the last accepted restart evidence, observed Sandbox inventory, and
+explained recovery plan. A Host that has never begun resync returns not found
+rather than synthesizing an empty result. This command is read-only: it does not
+adopt, boot, stop, discard, or otherwise change a Sandbox.
 
 The Host also maintains `<dataDir>/host-lifecycle.json` as a strict, bounded,
 owner-only, atomically replaced lifecycle marker. It contains schema version 1,

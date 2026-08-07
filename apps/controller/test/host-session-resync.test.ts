@@ -1,6 +1,6 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
-import { BaseImageBuildId, Timestamp } from "@nartctl/domain";
+import { BaseImageBuildId, Sandbox, Timestamp } from "@nartctl/domain";
 import { decodeProtocolMessage, PROTOCOL_VERSION } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 import * as Socket from "effect/unstable/socket/Socket";
@@ -21,6 +21,7 @@ import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { ControllerSessionIdentity, serveAuthenticatedHostSession } from "../src/host-session.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
+import { SandboxStore, SandboxStoreLive } from "../src/sandboxes.js";
 import { TailnetIdentity } from "../src/tailnet-identity.js";
 
 const hostId = "11111111-1111-4111-8111-111111111111";
@@ -49,6 +50,7 @@ const testLayer = Layer.mergeAll(
 	enrollmentLayer,
 	BaseImageStoreLive.pipe(Layer.provide(dataLayer)),
 	SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer)),
+	SandboxStoreLive.pipe(Layer.provide(dataLayer)),
 	HostResyncStoreLive.pipe(Layer.provide(dataLayer)),
 	identityLayer,
 );
@@ -86,6 +88,7 @@ layer(testLayer)("Host session resync gate", (it) => {
 				at("2026-08-06T12:00:00Z"),
 			);
 			const images = yield* BaseImageStore;
+			const sandboxes = yield* SandboxStore;
 			const environment = yield* images.registerEnvironment(
 				Schema.decodeUnknownSync(RegisterEnvironmentRevisionInput)({
 					environmentId: "30303030-3030-4030-8030-303030303030",
@@ -116,6 +119,17 @@ layer(testLayer)("Host session resync gate", (it) => {
 				host,
 				Schema.decodeUnknownSync(BaseImageBuildId)("10101010-1010-4010-8010-101010101010"),
 				at("2026-08-06T12:01:00Z"),
+			);
+			yield* sandboxes.put(
+				Schema.decodeUnknownSync(Sandbox)({
+					id: "33333333-3333-4333-8333-333333333333",
+					workOrderId: "44444444-4444-4444-8444-444444444444",
+					hostId: host.hostId,
+					templateRevisionId: "55555555-5555-4555-8555-555555555555",
+					desiredState: "running",
+					desiredRevision: 1,
+					observedLifecycle: "recovering",
+				}),
 			);
 
 			const hello = JSON.stringify({
@@ -190,8 +204,13 @@ layer(testLayer)("Host session resync gate", (it) => {
 			assert.strictEqual(reconcile?._tag, "DesiredState");
 			if (reconcile?._tag === "DesiredState") {
 				assert.strictEqual(reconcile.mode, "reconcile");
-				assert.strictEqual(reconcile.revision, 1);
+				assert.strictEqual(reconcile.revision, 2);
 				assert.lengthOf(reconcile.baseImageBuilds, 1);
+				assert.lengthOf(reconcile.sandboxes, 1);
+				assert.strictEqual(
+					reconcile.sandboxes[0]?.id,
+					"33333333-3333-4333-8333-333333333333",
+				);
 			}
 			const resyncs = yield* HostResyncStore;
 			const state = yield* resyncs.get(host.hostId);
@@ -202,6 +221,11 @@ layer(testLayer)("Host session resync gate", (it) => {
 				state.sandboxInventory[0]?.sandboxId,
 				"33333333-3333-4333-8333-333333333333",
 			);
+			assert.strictEqual(
+				state.recoveryPlans[0]?.sandboxId,
+				state.sandboxInventory[0]?.sandboxId,
+			);
+			assert.strictEqual(state.recoveryPlans[0]?.disposition, "cold-boot-disk");
 		}),
 	);
 });

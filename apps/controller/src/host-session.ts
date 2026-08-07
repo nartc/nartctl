@@ -1,4 +1,4 @@
-import { IncarnationId, NonEmptyString, Timestamp } from "@nartctl/domain";
+import { IncarnationId, NonEmptyString, type Sandbox, Timestamp } from "@nartctl/domain";
 import {
 	ControllerHello,
 	DesiredState,
@@ -14,6 +14,7 @@ import { BaseImageStore } from "./base-images.js";
 import { HostEnrollmentStore } from "./enrollment.js";
 import { HostResyncStore } from "./host-resync.js";
 import { SandboxExerciseStore } from "./sandbox-exercises.js";
+import { SandboxStore } from "./sandboxes.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 
 export class ControllerSessionIdentity extends Schema.Class<ControllerSessionIdentity>(
@@ -86,6 +87,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		const images = yield* BaseImageStore;
 		const resyncs = yield* HostResyncStore;
 		const sandboxExercises = yield* SandboxExerciseStore;
+		const sandboxStore = yield* SandboxStore;
 		const synchronized = yield* Ref.make(false);
 		const currentTimestamp = Effect.fn("Controller.currentTimestamp")(function* () {
 			const now = yield* Clock.currentTimeMillis;
@@ -113,6 +115,10 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		});
 		const writeReconcileState = Effect.fn("Controller.writeReconcileState")(function* (
 			host: HostHello,
+			sandboxDesired: {
+				readonly revision: number;
+				readonly sandboxes: ReadonlyArray<Sandbox>;
+			},
 		) {
 			const desired = yield* images.desiredForHost(host.hostId);
 			const exercises = yield* sandboxExercises.desiredForHost(host.hostId);
@@ -120,9 +126,9 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				protocolVersion: PROTOCOL_VERSION,
 				incarnationId: controller.incarnationId,
 				mode: "reconcile",
-				revision: Math.max(desired.revision, exercises.revision),
+				revision: Math.max(desired.revision, exercises.revision, sandboxDesired.revision),
 				acceptedWorkOrders: [],
-				sandboxes: [],
+				sandboxes: sandboxDesired.sandboxes,
 				agentRunIds: [],
 				executionEpochs: [],
 				cancellations: [],
@@ -180,18 +186,20 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					snapshot.sandboxExercises,
 					timestamp,
 				);
+				const sandboxDesired = yield* sandboxStore.desiredForHost(snapshot.hostId);
 				if (!(yield* Ref.get(synchronized))) {
 					yield* resyncs.complete(
 						snapshot.hostId,
 						snapshot.bootId,
 						controller.incarnationId,
 						snapshot.restartEvidence,
+						sandboxDesired.sandboxes,
 						snapshot.sandboxInventory,
 						timestamp,
 					);
 					yield* Ref.set(synchronized, true);
 				}
-				yield* writeReconcileState(current.value);
+				yield* writeReconcileState(current.value, sandboxDesired);
 			}),
 		);
 	},

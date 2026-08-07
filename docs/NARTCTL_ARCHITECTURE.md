@@ -2159,6 +2159,15 @@ full resync boundary.
 4. On a new Controller incarnation, Controller and Host complete this full
    desired/observed exchange before any destroy, retry, or superseding launch.
    Controller state is never assumed newer merely because it came from SQLite.
+   After accepting the matching snapshot, Controller deterministically compares
+   its durable, monotonic desired Sandboxes with the Host-local inventory. The
+   same desired collection is sent in the following `reconcile` message; Host
+   observations never silently become Controller desire. It records one
+   `adopt-running`, `cold-boot-disk`, `retain-parked`,
+   `preserve-unrecognized`, or `blocked` plan and an explanation per unioned
+   Sandbox ID in the same transaction as the inventory and synchronized
+   marker. Host-only state is preserved for owner review, contradictions block,
+   and this planning step performs no VM or disk mutation.
    A Host-minted recovery epoch is adopted when its accepted attempt remains
    current; if Controller state proves the attempt was explicitly superseded,
    the Host fences that epoch and preserves its disk for inspection.
@@ -2275,6 +2284,20 @@ Actions:
 - **Discard:** destroy the sensitive disk and apply artifact policy.
 
 CLI equivalents:
+
+The current recovery increment exposes the accepted evidence and deterministic
+plan without acting on it:
+
+```sh
+nartctl recovery get <host>
+```
+
+It returns the Host enrollment together with its current resync state. While a
+replacement snapshot is pending, the state says `awaiting-snapshot` and retains
+the last accepted restart evidence, observed Sandbox inventory, and explained
+per-Sandbox plan. It is read-only and returns not found until that Host has
+begun resync. The broader owner actions below remain the intended interface as
+their corresponding lifecycle authority is implemented:
 
 ```sh
 nartctl recovery
@@ -2764,9 +2787,11 @@ may carry actionable desired state only after the Controller has accepted the
 matching Host/boot snapshot. A changed incarnation requires this full resync
 before destructive reconciliation. The Controller transactionally replaces its
 last accepted Host-local Sandbox inventory only when the snapshot boot and
-incarnation match the active session. A snapshot currently records disk and
-Firecracker runtime evidence; accepted WorkOrder/attempt import, VMM adoption,
-and disk cold-boot decisions remain later recovery increments. Host
+incarnation match the active session. From that accepted evidence it also
+transactionally records read-only, explained Sandbox recovery dispositions tied
+to the same boot and incarnation. Accepted WorkOrder/attempt import, disposition
+execution, VMM adoption, and disk cold-boot execution remain later recovery
+increments. Host
 operations and input intents are idempotent. Host events are sequenced,
 acknowledged, and honest about retained-history gaps. Execution epochs are
 fenced, and a superseded local harness is terminated on reconnect. Guest protocol

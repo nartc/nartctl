@@ -6,6 +6,7 @@ import {
 	BaseImageBuildId,
 	EnvironmentRevision,
 	type IncarnationId,
+	NonEmptyString,
 	SandboxId,
 	TemplateRevisionId,
 	Timestamp,
@@ -24,6 +25,7 @@ import {
 	HostEnrollmentStore,
 	UnenrollHostInput,
 } from "./enrollment.js";
+import { HostResyncState, HostResyncStore } from "./host-resync.js";
 import {
 	SandboxExercise,
 	SandboxExerciseStore,
@@ -41,10 +43,18 @@ export class UserApiErrorResponse extends Schema.Class<UserApiErrorResponse>(
 	error: Schema.NonEmptyString,
 }) {}
 
+export class HostRecoveryResponse extends Schema.Class<HostRecoveryResponse>(
+	"HostRecoveryResponse",
+)({
+	host: HostEnrollment,
+	resync: HostResyncState,
+}) {}
+
 const encodeEnrollment = HttpServerResponse.schemaJson(HostEnrollment);
 const encodeEnvironment = HttpServerResponse.schemaJson(EnvironmentRevision);
 const encodeBaseImageBuild = HttpServerResponse.schemaJson(BaseImageBuild);
 const encodeSandboxExercise = HttpServerResponse.schemaJson(SandboxExercise);
+const encodeHostRecovery = HttpServerResponse.schemaJson(HostRecoveryResponse);
 const encodeError = HttpServerResponse.schemaJson(UserApiErrorResponse);
 const decodeTimestamp = Schema.decodeUnknownEffect(Timestamp);
 const decodeBaseImageBuildId = Schema.decodeUnknownEffect(BaseImageBuildId);
@@ -207,6 +217,30 @@ const getSandboxExercise = Effect.gen(function* () {
 	),
 );
 
+const getHostRecovery = Effect.gen(function* () {
+	const parameters = yield* HttpRouter.schemaPathParams(
+		Schema.Struct({ hostName: NonEmptyString }),
+		{ onExcessProperty: "error" },
+	);
+	const enrollments = yield* HostEnrollmentStore;
+	const host = yield* enrollments.getByName(parameters.hostName);
+	const resyncs = yield* HostResyncStore;
+	const resync = yield* resyncs.get(host.hostId);
+	return yield* encodeHostRecovery(HostRecoveryResponse.make({ host, resync }), {
+		status: 200,
+	});
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "Host name is invalid")),
+	Effect.catchTag("HostEnrollmentNameNotFound", () => errorResponse(404, "Host was not found")),
+	Effect.catchTag("HostResyncNotFound", () => errorResponse(404, "Host has no recovery state")),
+	Effect.catchTag("HostEnrollmentStorageError", () =>
+		errorResponse(500, "Host enrollment storage failed"),
+	),
+	Effect.catchTag("HostResyncStorageError", () =>
+		errorResponse(500, "Host recovery storage failed"),
+	),
+);
+
 export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 	Layer.mergeAll(
 		HttpRouter.add(
@@ -221,6 +255,7 @@ export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 		HttpRouter.add("GET", "/v1/base-images/builds/:buildId", getBaseImageBuild),
 		HttpRouter.add("POST", "/v1/sandbox-exercises", startSandboxExercise),
 		HttpRouter.add("GET", "/v1/sandbox-exercises/:exerciseId", getSandboxExercise),
+		HttpRouter.add("GET", "/v1/recovery/hosts/:hostName", getHostRecovery),
 	);
 
 export const userApiServerLayer = (

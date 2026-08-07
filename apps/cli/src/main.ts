@@ -58,6 +58,9 @@ const main = Effect.fn("Cli.main")(function* () {
 			JSON.stringify(yield* client.startSandboxExercise(command.input)),
 		);
 	}
+	if (command._tag === "GetHostRecovery") {
+		return yield* Console.log(JSON.stringify(yield* client.getHostRecovery(command.hostName)));
+	}
 	return yield* Console.log(JSON.stringify(yield* client.getSandboxExercise(command.exerciseId)));
 });
 

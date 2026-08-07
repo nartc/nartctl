@@ -166,3 +166,22 @@ it.effect("parses exact Sandbox exercise lookup", () =>
 		assert.strictEqual(command.exerciseId, "33333333-3333-4333-8333-333333333333");
 	}),
 );
+
+it.effect("parses read-only Host recovery inspection", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"recovery",
+			"get",
+			"tower",
+			"--controller",
+			"http://127.0.0.1:7440/",
+		]);
+
+		assert.strictEqual(command._tag, "GetHostRecovery");
+		if (command._tag !== "GetHostRecovery") {
+			return assert.fail("expected GetHostRecovery");
+		}
+		assert.strictEqual(command.hostName, "tower");
+		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7440/");
+	}),
+);

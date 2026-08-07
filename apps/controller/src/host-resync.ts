@@ -1,4 +1,14 @@
-import { BootId, HostId, IncarnationId, Timestamp } from "@nartctl/domain";
+import {
+	BootId,
+	HostId,
+	IncarnationId,
+	NonEmptyString,
+	NonNegativeInteger,
+	type Sandbox,
+	SandboxDesiredState,
+	SandboxId,
+	Timestamp,
+} from "@nartctl/domain";
 import {
 	HostProcessIdentity,
 	HostRestartEvidence,
@@ -6,6 +16,13 @@ import {
 } from "@nartctl/protocol";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import {
+	planSandboxRecovery,
+	SandboxRecoveryDisposition,
+	SandboxRecoveryPlan,
+	type SandboxRecoveryPlanningError,
+} from "./sandbox-recovery.js";
 
 const HostResyncStatus = Schema.Literals(["awaiting-snapshot", "synchronized"]);
 
@@ -20,6 +37,7 @@ export class HostResyncState extends Schema.Class<HostResyncState>("HostResyncSt
 	synchronizedAt: Schema.optionalKey(Timestamp),
 	restartEvidence: HostRestartEvidence,
 	sandboxInventory: Schema.Array(ObservedSandboxInventory),
+	recoveryPlans: Schema.Array(SandboxRecoveryPlan),
 }) {}
 
 export class HostResyncNotFound extends Schema.TaggedErrorClass<HostResyncNotFound>()(
@@ -73,15 +91,30 @@ const HostSandboxInventoryRow = Schema.Struct({
 	observed_at: Timestamp,
 });
 
+const HostSandboxRecoveryPlanRow = Schema.Struct({
+	host_id: HostId,
+	sandbox_id: SandboxId,
+	current_boot_id: BootId,
+	controller_incarnation_id: IncarnationId,
+	desired_state: Schema.NullOr(SandboxDesiredState),
+	desired_revision: Schema.NullOr(NonNegativeInteger),
+	observed_present: Schema.Literals([0, 1]),
+	disposition: SandboxRecoveryDisposition,
+	reason: NonEmptyString,
+	planned_at: Timestamp,
+});
+
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(HostResyncRow));
 const decodeInventoryRows = Schema.decodeUnknownEffect(Schema.Array(HostSandboxInventoryRow));
 const decodeInventory = Schema.decodeUnknownEffect(Schema.Array(ObservedSandboxInventory));
+const decodeRecoveryPlanRows = Schema.decodeUnknownEffect(Schema.Array(HostSandboxRecoveryPlanRow));
 const storageError = (operation: string) => (cause: unknown) =>
 	HostResyncStorageError.make({ operation, cause });
 
 const fromRow = (
 	row: typeof HostResyncRow.Type,
 	sandboxInventory: ReadonlyArray<ObservedSandboxInventory>,
+	recoveryPlans: ReadonlyArray<SandboxRecoveryPlan>,
 ): HostResyncState =>
 	HostResyncState.make({
 		hostId: row.host_id,
@@ -99,6 +132,7 @@ const fromRow = (
 				: { previousBootId: row.host_reported_previous_boot_id }),
 		}),
 		sandboxInventory,
+		recoveryPlans,
 	});
 
 const fromInventoryRow = (row: typeof HostSandboxInventoryRow.Type) => ({
@@ -120,6 +154,24 @@ const fromInventoryRow = (row: typeof HostSandboxInventoryRow.Type) => ({
 	runtimeReason: row.runtime_reason,
 });
 
+const fromRecoveryPlanRow = (row: typeof HostSandboxRecoveryPlanRow.Type): SandboxRecoveryPlan =>
+	SandboxRecoveryPlan.make({
+		hostId: row.host_id,
+		sandboxId: row.sandbox_id,
+		bootId: row.current_boot_id,
+		controllerIncarnationId: row.controller_incarnation_id,
+		...(row.desired_state === null || row.desired_revision === null
+			? {}
+			: {
+					desiredState: row.desired_state,
+					desiredRevision: row.desired_revision,
+				}),
+		observed: row.observed_present === 1,
+		disposition: row.disposition,
+		reason: row.reason,
+		plannedAt: row.planned_at,
+	});
+
 export class HostResyncStore extends Context.Service<
 	HostResyncStore,
 	{
@@ -134,11 +186,15 @@ export class HostResyncStore extends Context.Service<
 			bootId: typeof BootId.Type,
 			controllerIncarnationId: typeof IncarnationId.Type,
 			restartEvidence: typeof HostRestartEvidence.Type,
+			desiredSandboxes: ReadonlyArray<Sandbox>,
 			sandboxInventory: ReadonlyArray<ObservedSandboxInventory>,
 			now: typeof Timestamp.Type,
 		) => Effect.Effect<
 			HostResyncState,
-			HostResyncConflict | HostResyncNotFound | HostResyncStorageError
+			| HostResyncConflict
+			| HostResyncNotFound
+			| HostResyncStorageError
+			| SandboxRecoveryPlanningError
 		>;
 		readonly get: (
 			hostId: typeof HostId.Type,
@@ -182,7 +238,18 @@ export const HostResyncStoreLive = Layer.effect(
 			const sandboxInventory = yield* decodeInventory(
 				inventoryRows.map(fromInventoryRow),
 			).pipe(Effect.mapError(storageError("decode Host Sandbox inventory")));
-			return fromRow(row, sandboxInventory);
+			const rawRecoveryPlanRows = yield* sql<typeof HostSandboxRecoveryPlanRow.Type>`
+				SELECT host_id, sandbox_id, current_boot_id, controller_incarnation_id,
+					desired_state, desired_revision, observed_present, disposition,
+					reason, planned_at
+				FROM host_sandbox_recovery_plans
+				WHERE host_id = ${hostId}
+				ORDER BY sandbox_id
+			`.pipe(Effect.mapError(storageError("find Host Sandbox recovery plans")));
+			const recoveryPlanRows = yield* decodeRecoveryPlanRows(rawRecoveryPlanRows).pipe(
+				Effect.mapError(storageError("decode Host Sandbox recovery plans")),
+			);
+			return fromRow(row, sandboxInventory, recoveryPlanRows.map(fromRecoveryPlanRow));
 		});
 
 		return {
@@ -232,6 +299,7 @@ export const HostResyncStoreLive = Layer.effect(
 					bootId,
 					controllerIncarnationId,
 					restartEvidence,
+					desiredSandboxes,
 					sandboxInventory,
 					now,
 				) {
@@ -248,6 +316,14 @@ export const HostResyncStoreLive = Layer.effect(
 									});
 								}
 								if (existing.status === "synchronized") return existing;
+								const recoveryPlans = yield* planSandboxRecovery(
+									hostId,
+									bootId,
+									controllerIncarnationId,
+									desiredSandboxes,
+									sandboxInventory,
+									now,
+								);
 								yield* sql`
 									DELETE FROM host_sandbox_inventory
 									WHERE host_id = ${hostId}
@@ -269,6 +345,32 @@ export const HostResyncStoreLive = Layer.effect(
 									`.pipe(
 										Effect.mapError(
 											storageError("persist Host Sandbox inventory"),
+										),
+									);
+								}
+								yield* sql`
+									DELETE FROM host_sandbox_recovery_plans
+									WHERE host_id = ${hostId}
+								`.pipe(
+									Effect.mapError(
+										storageError("replace Host Sandbox recovery plans"),
+									),
+								);
+								for (const plan of recoveryPlans) {
+									yield* sql`
+										INSERT INTO host_sandbox_recovery_plans (
+											host_id, sandbox_id, current_boot_id,
+											controller_incarnation_id, desired_state, desired_revision,
+											observed_present, disposition, reason, planned_at
+										) VALUES (
+											${plan.hostId}, ${plan.sandboxId}, ${plan.bootId},
+											${plan.controllerIncarnationId}, ${plan.desiredState ?? null},
+											${plan.desiredRevision ?? null}, ${plan.observed ? 1 : 0},
+											${plan.disposition}, ${plan.reason}, ${plan.plannedAt}
+										)
+									`.pipe(
+										Effect.mapError(
+											storageError("persist Host Sandbox recovery plan"),
 										),
 									);
 								}

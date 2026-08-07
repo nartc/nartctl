@@ -3,14 +3,20 @@ import { createServer } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
-import { IncarnationId } from "@nartctl/domain";
+import { BootId, IncarnationId, Timestamp } from "@nartctl/domain";
+import { HostRestartEvidence, ObservedSandboxInventory } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/unstable/http";
 import { BaseImageBuild, BaseImageStoreLive } from "../src/base-images.js";
-import { HostEnrollmentStoreLive } from "../src/enrollment.js";
+import {
+	EnrollHostInput,
+	HostEnrollmentStore,
+	HostEnrollmentStoreLive,
+} from "../src/enrollment.js";
+import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
-import { userApiRoutes } from "../src/user-api.js";
+import { HostRecoveryResponse, userApiRoutes } from "../src/user-api.js";
 
 const incarnationId = Schema.decodeUnknownSync(IncarnationId)(
 	"99999999-9999-4999-8999-999999999999",
@@ -23,6 +29,7 @@ const dataLayer = Layer.merge(
 const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
+const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
 const serverLayer = NodeHttpServer.layer(createServer, {
 	host: "127.0.0.1",
 	port: 0,
@@ -32,6 +39,7 @@ const dependencies = Layer.mergeAll(
 	enrollmentLayer,
 	baseImageLayer,
 	sandboxExerciseLayer,
+	hostResyncLayer,
 );
 const testLayer = HttpRouter.serve(userApiRoutes(incarnationId), {
 	disableLogger: true,
@@ -197,6 +205,68 @@ layer(testLayer)("Controller user API", (it) => {
 			});
 			assert.strictEqual(persisted.buildId, build.buildId);
 			assert.strictEqual(persisted.status, "pending");
+		}),
+	);
+
+	it.effect("returns the last accepted read-only Host recovery state", () =>
+		Effect.gen(function* () {
+			const server = yield* HttpServer.HttpServer;
+			if (server.address._tag !== "TcpAddress") {
+				return assert.fail("expected TCP test server");
+			}
+			const port = server.address.port;
+			const enrollments = yield* HostEnrollmentStore;
+			const host = yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId: "71717171-7171-4171-8171-717171717171",
+					name: "recovery-host",
+					tailscaleNodeId: "recoveryHost111CNTRL",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:00:00Z"),
+			);
+			const bootId = Schema.decodeUnknownSync(BootId)("72727272-7272-4272-8272-727272727272");
+			const resyncs = yield* HostResyncStore;
+			yield* resyncs.begin(
+				host.hostId,
+				bootId,
+				incarnationId,
+				Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:01:00Z"),
+			);
+			yield* resyncs.complete(
+				host.hostId,
+				bootId,
+				incarnationId,
+				HostRestartEvidence.make({ classification: "unknown" }),
+				[],
+				[
+					Schema.decodeUnknownSync(ObservedSandboxInventory)({
+						sandboxId: "73737373-7373-4373-8373-737373737373",
+						diskState: "present",
+						diskSizeBytes: 4294967296,
+						runtimeState: "absent",
+						runtimeReason: "runtime-state-absent",
+					}),
+				],
+				Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:01:01Z"),
+			);
+
+			const response = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/recovery/hosts/recovery-host`),
+			);
+			assert.strictEqual(response.status, 200);
+			const body = yield* Effect.tryPromise((): Promise<unknown> => response.json());
+			const decoded = yield* Schema.decodeUnknownEffect(HostRecoveryResponse)(body, {
+				onExcessProperty: "error",
+			});
+			assert.strictEqual(decoded.host.hostId, host.hostId);
+			assert.strictEqual(decoded.host.name, host.name);
+			assert.strictEqual(decoded.resync.currentBootId, bootId);
+			assert.strictEqual(decoded.resync.status, "synchronized");
+			assert.strictEqual(
+				decoded.resync.recoveryPlans[0]?.disposition,
+				"preserve-unrecognized",
+			);
 		}),
 	);
 });

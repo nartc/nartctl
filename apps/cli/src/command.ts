@@ -4,7 +4,7 @@ import {
 	StartSandboxExerciseRequest,
 	UnenrollHostRequest,
 } from "@nartctl/controller-client";
-import { BaseImageBuildId, SandboxId } from "@nartctl/domain";
+import { BaseImageBuildId, NonEmptyString, SandboxId } from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class CliUsageError extends Schema.TaggedErrorClass<CliUsageError>()("CliUsageError", {
@@ -20,6 +20,7 @@ export const usage = [
 	"  nartctl image get <build-id> [--controller <url>]",
 	"  nartctl sandbox exercise --base-image-build-id <uuid> [--controller <url>]",
 	"  nartctl sandbox get <exercise-id> [--controller <url>]",
+	"  nartctl recovery get <host> [--controller <url>]",
 ].join("\n");
 
 export type CliCommand =
@@ -57,6 +58,11 @@ export type CliCommand =
 			readonly _tag: "GetSandboxExercise";
 			readonly controllerUrl: URL;
 			readonly exerciseId: typeof SandboxId.Type;
+	  }
+	| {
+			readonly _tag: "GetHostRecovery";
+			readonly controllerUrl: URL;
+			readonly hostName: typeof NonEmptyString.Type;
 	  };
 
 const parseControllerUrl = (value: string | undefined, defaultControllerUrl: URL) =>
@@ -275,6 +281,27 @@ const parseSandboxGetArguments = Effect.fn("Cli.parseSandboxGetArguments")(funct
 	return command;
 });
 
+const parseRecoveryGetArguments = Effect.fn("Cli.parseRecoveryGetArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const rawHostName = arguments_[2];
+	if (
+		rawHostName === undefined ||
+		rawHostName.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const hostName = yield* Schema.decodeUnknownEffect(NonEmptyString)(rawHostName).pipe(
+		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
+	);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
+	const command: CliCommand = { _tag: "GetHostRecovery", controllerUrl, hostName };
+	return command;
+});
+
 export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 	arguments_: ReadonlyArray<string>,
 	defaultControllerUrl: URL = new URL("http://127.0.0.1:7337/"),
@@ -294,6 +321,9 @@ export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 		}
 		if (arguments_[0] === "sandbox" && arguments_[1] === "get") {
 			return yield* parseSandboxGetArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "recovery" && arguments_[1] === "get") {
+			return yield* parseRecoveryGetArguments(arguments_, defaultControllerUrl);
 		}
 		return yield* CliUsageError.make({ detail: usage });
 	}

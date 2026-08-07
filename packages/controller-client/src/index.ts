@@ -7,15 +7,22 @@ import {
 	EnvironmentRevisionId,
 	EnvironmentVariant,
 	HostId,
+	IncarnationId,
 	NonEmptyString,
+	NonNegativeInteger,
 	Platform,
 	PositiveInteger,
+	SandboxDesiredState,
 	SandboxId,
 	Sha256Digest,
 	TemplateRevisionId,
 	Timestamp,
 } from "@nartctl/domain";
-import { SandboxCommandObservation } from "@nartctl/protocol";
+import {
+	HostRestartEvidence,
+	ObservedSandboxInventory,
+	SandboxCommandObservation,
+} from "@nartctl/protocol";
 import { Effect, Schema } from "effect";
 
 export class ControllerClientError extends Schema.TaggedErrorClass<ControllerClientError>()(
@@ -132,6 +139,52 @@ export class ControllerHostEnrollment extends Schema.Class<ControllerHostEnrollm
 	updatedAt: Timestamp,
 }) {}
 
+export const ControllerSandboxRecoveryDisposition = Schema.Literals([
+	"adopt-running",
+	"cold-boot-disk",
+	"retain-parked",
+	"preserve-unrecognized",
+	"blocked",
+]);
+
+export class ControllerSandboxRecoveryPlan extends Schema.Class<ControllerSandboxRecoveryPlan>(
+	"ControllerSandboxRecoveryPlan",
+)({
+	hostId: HostId,
+	sandboxId: SandboxId,
+	bootId: BootId,
+	controllerIncarnationId: IncarnationId,
+	desiredState: Schema.optionalKey(SandboxDesiredState),
+	desiredRevision: Schema.optionalKey(NonNegativeInteger),
+	observed: Schema.Boolean,
+	disposition: ControllerSandboxRecoveryDisposition,
+	reason: NonEmptyString,
+	plannedAt: Timestamp,
+}) {}
+
+export class ControllerHostResyncState extends Schema.Class<ControllerHostResyncState>(
+	"ControllerHostResyncState",
+)({
+	hostId: HostId,
+	currentBootId: BootId,
+	previousBootId: Schema.optionalKey(BootId),
+	bootChanged: Schema.Boolean,
+	controllerIncarnationId: IncarnationId,
+	status: Schema.Literals(["awaiting-snapshot", "synchronized"]),
+	connectedAt: Timestamp,
+	synchronizedAt: Schema.optionalKey(Timestamp),
+	restartEvidence: HostRestartEvidence,
+	sandboxInventory: Schema.Array(ObservedSandboxInventory),
+	recoveryPlans: Schema.Array(ControllerSandboxRecoveryPlan),
+}) {}
+
+export class ControllerHostRecovery extends Schema.Class<ControllerHostRecovery>(
+	"ControllerHostRecovery",
+)({
+	host: ControllerHostEnrollment,
+	resync: ControllerHostResyncState,
+}) {}
+
 export interface ControllerClient {
 	readonly health: Effect.Effect<ControllerHealth, ControllerClientError>;
 	readonly enrollHost: (
@@ -155,6 +208,9 @@ export interface ControllerClient {
 	readonly getSandboxExercise: (
 		exerciseId: typeof SandboxId.Type,
 	) => Effect.Effect<ControllerSandboxExercise, ControllerClientError>;
+	readonly getHostRecovery: (
+		hostName: typeof NonEmptyString.Type,
+	) => Effect.Effect<ControllerHostRecovery, ControllerClientError>;
 }
 
 const requestJson = Effect.fn("ControllerClient.requestJson")(function* (
@@ -292,4 +348,13 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			}),
 			"get-sandbox-exercise",
 		).pipe(Effect.flatMap(decodeResponse(ControllerSandboxExercise, "get-sandbox-exercise"))),
+	getHostRecovery: (hostName) =>
+		requestJson(
+			new Request(new URL(`v1/recovery/hosts/${encodeURIComponent(hostName)}`, baseUrl), {
+				credentials: "omit",
+				headers: { Accept: "application/json" },
+				method: "GET",
+			}),
+			"get-host-recovery",
+		).pipe(Effect.flatMap(decodeResponse(ControllerHostRecovery, "get-host-recovery"))),
 });

@@ -10,6 +10,7 @@ import type { ControllerSessionIdentity } from "./host-session.js";
 import { hostSessionServerLayer } from "./host-session-server.js";
 import { runControllerMigrations } from "./migrations.js";
 import { SandboxExerciseStoreLive } from "./sandbox-exercises.js";
+import { SandboxStoreLive } from "./sandboxes.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 import { userApiServerLayer } from "./user-api.js";
 
@@ -27,6 +28,7 @@ export const controllerAppLayer = (
 	const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 	const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 	const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
+	const sandboxLayer = SandboxStoreLive.pipe(Layer.provide(dataLayer));
 	const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
 	const tailnetIdentityLayer = TailnetIdentity.layerMacOSLocalAPI({
 		sharedDirectory: config.tailscaleLocalApi.sharedDirectory,
@@ -36,6 +38,7 @@ export const controllerAppLayer = (
 		enrollmentLayer,
 		baseImageLayer,
 		sandboxExerciseLayer,
+		sandboxLayer,
 		hostResyncLayer,
 		tailnetIdentityLayer,
 	);
@@ -43,7 +46,9 @@ export const controllerAppLayer = (
 		Layer.provide(hostSessionDependencies),
 	);
 	const userApiServer = userApiServerLayer(config.userApi, controller.incarnationId).pipe(
-		Layer.provide(Layer.mergeAll(enrollmentLayer, baseImageLayer, sandboxExerciseLayer)),
+		Layer.provide(
+			Layer.mergeAll(enrollmentLayer, baseImageLayer, sandboxExerciseLayer, hostResyncLayer),
+		),
 	);
 	return Layer.merge(hostSessionServer, userApiServer);
 };

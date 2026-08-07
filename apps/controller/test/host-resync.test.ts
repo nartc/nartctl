@@ -1,6 +1,6 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
-import { BootId, HostId, IncarnationId, Timestamp } from "@nartctl/domain";
+import { BootId, HostId, IncarnationId, Sandbox, Timestamp } from "@nartctl/domain";
 import { HostRestartEvidence, ObservedSandboxInventory } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 
@@ -41,6 +41,15 @@ const sandboxInventory = Schema.decodeUnknownSync(Schema.Array(ObservedSandboxIn
 		runtimeReason: "process-absent",
 	},
 ]);
+const desiredSandbox = Schema.decodeUnknownSync(Sandbox)({
+	id: "33333333-3333-4333-8333-333333333333",
+	workOrderId: "44444444-4444-4444-8444-444444444444",
+	hostId,
+	templateRevisionId: "55555555-5555-4555-8555-555555555555",
+	desiredState: "running",
+	desiredRevision: 12,
+	observedLifecycle: "recovering",
+});
 
 const sqlLayer = SqliteClient.layer({ filename: ":memory:" });
 const dataLayer = Layer.merge(
@@ -81,12 +90,17 @@ layer(testLayer)("Host resync state", (it) => {
 				firstBootId,
 				firstIncarnationId,
 				unknownRestartEvidence,
+				[desiredSandbox],
 				sandboxInventory,
 				at("2026-08-06T10:01:01Z"),
 			);
 			assert.strictEqual(synchronized.status, "synchronized");
 			assert.strictEqual(synchronized.synchronizedAt, "2026-08-06T10:01:01Z");
 			assert.deepStrictEqual(synchronized.sandboxInventory, sandboxInventory);
+			assert.strictEqual(synchronized.recoveryPlans[0]?.disposition, "cold-boot-disk");
+			assert.strictEqual(synchronized.recoveryPlans[0]?.observed, true);
+			assert.strictEqual(synchronized.recoveryPlans[0]?.desiredState, "running");
+			assert.strictEqual(synchronized.recoveryPlans[0]?.desiredRevision, 12);
 
 			const restartedController = yield* resyncs.begin(
 				hostId,
@@ -99,6 +113,23 @@ layer(testLayer)("Host resync state", (it) => {
 			assert.isFalse(restartedController.bootChanged);
 			assert.isUndefined(restartedController.synchronizedAt);
 			assert.deepStrictEqual(restartedController.sandboxInventory, sandboxInventory);
+			assert.strictEqual(restartedController.recoveryPlans[0]?.disposition, "cold-boot-disk");
+			const planningError = yield* resyncs
+				.complete(
+					hostId,
+					firstBootId,
+					secondIncarnationId,
+					unknownRestartEvidence,
+					[desiredSandbox, desiredSandbox],
+					sandboxInventory,
+					at("2026-08-06T10:02:01Z"),
+				)
+				.pipe(Effect.flip);
+			assert.strictEqual(planningError._tag, "SandboxRecoveryPlanningError");
+			const afterRejectedPlan = yield* resyncs.get(hostId);
+			assert.strictEqual(afterRejectedPlan.status, "awaiting-snapshot");
+			assert.deepStrictEqual(afterRejectedPlan.sandboxInventory, sandboxInventory);
+			assert.strictEqual(afterRejectedPlan.recoveryPlans[0]?.disposition, "cold-boot-disk");
 
 			const restartedHost = yield* resyncs.begin(
 				hostId,
@@ -116,11 +147,13 @@ layer(testLayer)("Host resync state", (it) => {
 				secondIncarnationId,
 				uncleanRestartEvidence,
 				[],
+				[],
 				at("2026-08-06T10:03:01Z"),
 			);
 			assert.strictEqual(refreshed.status, "synchronized");
 			assert.deepStrictEqual(refreshed.restartEvidence, uncleanRestartEvidence);
 			assert.lengthOf(refreshed.sandboxInventory, 0);
+			assert.lengthOf(refreshed.recoveryPlans, 0);
 		}),
 	);
 
@@ -149,6 +182,7 @@ layer(testLayer)("Host resync state", (it) => {
 					secondBootId,
 					firstIncarnationId,
 					unknownRestartEvidence,
+					[],
 					[],
 					at("2026-08-06T11:01:01Z"),
 				)
