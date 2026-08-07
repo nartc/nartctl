@@ -1146,6 +1146,74 @@ and Tower authenticated to the new Controller incarnation. This satisfies the
 Phase 1 create, Guest command, durable-disk cold boot, second command, destroy,
 and Controller-replay acceptance boundary.
 
+#### Phase 1 Host recovery checkpoint (`v0.6.0`)
+
+Immutable release `v0.6.0` at commit
+`e83f15c1d4a2a5b7243fc57f3c30dbe50e59b57d` was installed on M5 and Tower.
+Tower activated Host PID `143917` with protocol 4, builder image
+`sha256:63613b2bf67a9c9906bc69586f650d227f48ad0c6196e8c8e7551c013d2469c7`,
+and no install warnings. Controller incarnation
+`9a837813-cdf7-4766-8b41-22ad99760047` accepted the authenticated Host session
+and transactionally persisted Tower's initial recovery snapshot as
+`synchronized`. The snapshot recorded kernel boot ID
+`dbf37287-45b6-4928-9a7c-4d067f437e1c`, classification `unknown`, and an empty
+Sandbox inventory, which is the expected first-marker state.
+
+Restarting only `nartctl-host.service` preserved that kernel boot ID and
+started Host PID `144690`. The durable lifecycle marker advanced to a new
+running session, the Host reauthenticated to the same Controller incarnation,
+and Controller recovery state became `same-host-boot`. Both Controller boot-ID
+columns and the Host-reported previous boot ID matched the live Tower boot ID,
+`boot_changed` remained `0`, and the synchronized Sandbox inventory remained
+empty. The immediate status command issued during systemd restart briefly
+observed the expected gap between the old process marking itself clean and the
+new process creating `/run/nartctl/host.sock`; the subsequent bounded status
+reported v0.6.0, protocol 4, PID `144690`, and `ready: true`.
+
+#### Firecracker runtime-state smoke checkpoint (`v0.6.1`)
+
+Immutable release `v0.6.1` at commit
+`47033ffbf6edfa8a54c0abee9294478909dedcda` was installed on M5 and Tower.
+Tower activated Host PID `197125` with protocol 4, builder image
+`sha256:d4654b03afaee796b4e0235a54bc5a8e47acc0b81eb58168a5aeec094a0892c1`,
+configuration digest
+`sha256:62f6ebfca005f5eba41670d9c2ed5674f3ddca293291e34454238384ba987bf4`,
+and no warnings. It authenticated Controller incarnation
+`cbbb6e9d-4b8f-4876-8fa3-170246bf4bd5`.
+
+Reviewed Environment revision 6 is
+`6169b0ab-6110-4e66-a6f5-ea6d730bd5fb`. Its exact v0.6.1 Guest and the pinned
+Debian 13 digest produced uncached base-image build
+`83c7f9cd-e96d-49d4-af97-9c1e96720439`, base-image ID
+`e70965599823dccdf667ba8569c64022eb2d7eadeab91b916b11eaeddc101ed2`,
+and disk digest
+`sha256:e04968fbe2105c2d314b482686af18d0bb56ec138b44a0cfcbe8a09ddf5a3171`.
+
+Exercise `5113f5b3-e62b-4886-aabd-cac87c209b8c` completed successfully. Its
+first Guest boot ID was `d129aaad-3de4-4055-9226-17a6c4c7c5a9`; its cold-boot
+Guest ID was `32a3aa67-2add-4339-8e16-19b7b3c1cbbb`. Both bounded commands
+exited zero without timeout or truncation and returned
+`nartctl-cold-boot-proof\n`. The exact release source includes
+`/usr/bin/sync -f /workspace/.nartctl-cold-boot-proof` between the marker write
+and readback.
+
+After completion Tower had no exact `firecracker` process, and both the
+writable-disk and runtime directories for the exercise were absent. The Host
+retained
+`/var/lib/nartctl/sandbox-exercises/5113f5b3-e62b-4886-aabd-cac87c209b8c.json`
+as a `0600` `nartctl:nartctl` file with canonical `var_lib_t` labeling, size
+1,109 bytes, mtime epoch `1786108184`, and SHA-256
+`f3be07122b4fb83135859f7dbd451254c02dc2712080743d787bf4de23738406`.
+The file is deliberately wrapped as schema version 1 with separate immutable
+`intent` and terminal `observation` objects.
+
+This smoke test proves the v0.6.1 runtime-state schema can complete the normal
+create, command, cold-boot, second-command, and destroy path. The earlier
+v0.5.1 checkpoint remains the live Controller-replay proof. A physical Tower
+reboot or Host-service interruption while a VM is active was deliberately not
+performed here, so the changed-boot stale-process fencing remains covered by
+the deterministic recovery tests rather than claimed as a live proof.
+
 During a running exercise, Firecracker stdout, stderr, and the Guest serial
 console are appended to
 `/var/lib/nartctl/runtime/sandboxes/<exercise-id>/console.log`. The current
