@@ -117,7 +117,7 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 			IncarnationID: "99999999-9999-4999-8999-999999999999", Revision: 7,
 			Mode:               "reconcile",
 			AcceptedWorkOrders: []protocol.WorkOrder{}, Sandboxes: []protocol.Sandbox{},
-			AgentRunIDs: []protocol.RandomID{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
+			AgentRuns: []protocol.AgentRun{}, PlacementAttempts: []protocol.PlacementAttempt{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
 			Cancellations: []protocol.RandomID{}, InputEnvelopeRefs: []string{},
 			SandboxExercises: []protocol.SandboxExerciseIntent{},
 			BaseImageBuilds: []protocol.BaseImageBuildIntent{{
@@ -180,6 +180,7 @@ func TestRunnerSynchronizesDesiredAndObservedState(t *testing.T) {
 				HostID: hello.HostID, BootID: hello.BootID,
 				RestartEvidence:      protocol.HostRestartEvidence{Classification: "unknown"},
 				AcceptedWorkOrderIDs: []protocol.RandomID{}, Sandboxes: []protocol.Sandbox{},
+				AgentRuns: []protocol.AgentRun{}, PlacementAttempts: []protocol.PlacementAttempt{},
 				ExecutionEpochs: []protocol.ExecutionEpoch{}, SandboxInventory: []protocol.ObservedSandboxInventory{},
 				FreeDiskBytes: 1024, BaseImages: []protocol.ObservedBaseImage{{
 					BuildID:               desired.BaseImageBuilds[0].BuildID,

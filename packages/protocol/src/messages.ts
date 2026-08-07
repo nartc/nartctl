@@ -1,4 +1,5 @@
 import {
+	AgentRun,
 	AgentRunId,
 	AttemptId,
 	BaseImageBuildId,
@@ -14,6 +15,7 @@ import {
 	InputId,
 	NonEmptyString,
 	NonNegativeInteger,
+	PlacementAttempt,
 	Platform,
 	PositiveInteger,
 	Sandbox,
@@ -27,7 +29,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -273,7 +275,8 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	revision: NonNegativeInteger,
 	acceptedWorkOrders: Schema.Array(WorkOrder),
 	sandboxes: Schema.Array(Sandbox),
-	agentRunIds: Schema.Array(AgentRunId),
+	agentRuns: Schema.Array(AgentRun),
+	placementAttempts: Schema.Array(PlacementAttempt),
 	executionEpochs: Schema.Array(ExecutionEpoch),
 	cancellations: Schema.Array(WorkOrderId),
 	inputEnvelopeRefs: Schema.Array(NonEmptyString),
@@ -281,20 +284,114 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	sandboxExercises: Schema.Array(SandboxExerciseIntent),
 }) {}
 
+const hasUniqueIds = <T extends { readonly id: string }>(values: ReadonlyArray<T>): boolean =>
+	new Set(values.map((value) => value.id)).size === values.length;
+
+const hasCompleteExecutionOwnership = (ownership: {
+	readonly workOrderIds: ReadonlyArray<string>;
+	readonly sandboxes: ReadonlyArray<Sandbox>;
+	readonly agentRuns: ReadonlyArray<AgentRun>;
+	readonly placementAttempts: ReadonlyArray<PlacementAttempt>;
+	readonly executionEpochs: ReadonlyArray<ExecutionEpoch>;
+}): boolean => {
+	const { workOrderIds, sandboxes, agentRuns, placementAttempts, executionEpochs } = ownership;
+	if (
+		new Set(workOrderIds).size !== workOrderIds.length ||
+		!hasUniqueIds(sandboxes) ||
+		!hasUniqueIds(agentRuns) ||
+		!hasUniqueIds(placementAttempts) ||
+		!hasUniqueIds(executionEpochs) ||
+		workOrderIds.length !== agentRuns.length ||
+		sandboxes.length !== placementAttempts.length
+	) {
+		return false;
+	}
+	const workOrderIdSet = new Set(workOrderIds);
+	const runsById = new Map(agentRuns.map((run) => [run.id, run]));
+	const attemptsById = new Map(placementAttempts.map((attempt) => [attempt.id, attempt]));
+	const sandboxesById = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+	const epochsById = new Map(executionEpochs.map((epoch) => [epoch.id, epoch]));
+	if (
+		agentRuns.some(
+			(run) =>
+				!workOrderIdSet.has(run.workOrderId) ||
+				run.attemptIds.length === 0 ||
+				new Set(run.attemptIds).size !== run.attemptIds.length,
+		) ||
+		workOrderIds.some(
+			(workOrderId) =>
+				agentRuns.filter((run) => run.workOrderId === workOrderId).length !== 1,
+		)
+	) {
+		return false;
+	}
+	for (const attempt of placementAttempts) {
+		const run = runsById.get(attempt.agentRunId);
+		const sandbox = sandboxesById.get(attempt.sandboxId);
+		if (
+			run === undefined ||
+			sandbox === undefined ||
+			!run.attemptIds.includes(attempt.id) ||
+			sandbox.workOrderId !== run.workOrderId ||
+			sandbox.hostId !== attempt.hostId ||
+			sandbox.currentAttemptId !== attempt.id ||
+			sandbox.currentEpochId === undefined ||
+			attempt.epochIds.length === 0 ||
+			new Set(attempt.epochIds).size !== attempt.epochIds.length
+		) {
+			return false;
+		}
+		const currentEpoch = epochsById.get(sandbox.currentEpochId);
+		if (currentEpoch === undefined || currentEpoch.attemptId !== attempt.id) return false;
+	}
+	if (
+		agentRuns.some((run) =>
+			run.attemptIds.some((attemptId) => attemptsById.get(attemptId)?.agentRunId !== run.id),
+		) ||
+		placementAttempts.some((attempt) =>
+			attempt.epochIds.some((epochId) => epochsById.get(epochId)?.attemptId !== attempt.id),
+		) ||
+		executionEpochs.some(
+			(epoch) => attemptsById.get(epoch.attemptId)?.epochIds.includes(epoch.id) !== true,
+		)
+	) {
+		return false;
+	}
+	return true;
+};
+
 const DesiredStateEnvelope = DesiredState.check(
 	Schema.makeFilter(
-		(desired) =>
-			desired.mode !== "inventory" ||
-			(desired.revision === 0 &&
-				desired.acceptedWorkOrders.length === 0 &&
-				desired.sandboxes.length === 0 &&
-				desired.agentRunIds.length === 0 &&
-				desired.executionEpochs.length === 0 &&
-				desired.cancellations.length === 0 &&
-				desired.inputEnvelopeRefs.length === 0 &&
-				desired.baseImageBuilds.length === 0 &&
-				desired.sandboxExercises.length === 0),
-		{ expected: "an inventory DesiredState with revision zero and no actionable intents" },
+		(desired) => {
+			if (desired.mode === "inventory") {
+				return (
+					desired.revision === 0 &&
+					desired.acceptedWorkOrders.length === 0 &&
+					desired.sandboxes.length === 0 &&
+					desired.agentRuns.length === 0 &&
+					desired.placementAttempts.length === 0 &&
+					desired.executionEpochs.length === 0 &&
+					desired.cancellations.length === 0 &&
+					desired.inputEnvelopeRefs.length === 0 &&
+					desired.baseImageBuilds.length === 0 &&
+					desired.sandboxExercises.length === 0
+				);
+			}
+			return (
+				desired.acceptedWorkOrders.every((workOrder) => workOrder.phase === "accepted") &&
+				hasCompleteExecutionOwnership({
+					workOrderIds: desired.acceptedWorkOrders.map((workOrder) => workOrder.id),
+					sandboxes: desired.sandboxes,
+					agentRuns: desired.agentRuns,
+					placementAttempts: desired.placementAttempts,
+					executionEpochs: desired.executionEpochs,
+				})
+			);
+		},
+		{
+			expected:
+				"inventory state without actions or reconcile state with a complete execution-ownership graph",
+		},
 	),
 );
 
@@ -305,6 +402,8 @@ export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("Ob
 	restartEvidence: HostRestartEvidence,
 	acceptedWorkOrderIds: Schema.Array(WorkOrderId),
 	sandboxes: Schema.Array(Sandbox),
+	agentRuns: Schema.Array(AgentRun),
+	placementAttempts: Schema.Array(PlacementAttempt),
 	executionEpochs: Schema.Array(ExecutionEpoch),
 	sandboxInventory: Schema.Array(ObservedSandboxInventoryEvidence),
 	freeDiskBytes: NonNegativeInteger,
@@ -314,6 +413,20 @@ export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("Ob
 	baseImages: Schema.Array(ObservedBaseImage),
 	sandboxExercises: Schema.Array(ObservedSandboxExerciseEvidence),
 }) {}
+
+const ObservedSnapshotEnvelope = ObservedSnapshot.check(
+	Schema.makeFilter(
+		(observed) =>
+			hasCompleteExecutionOwnership({
+				workOrderIds: observed.acceptedWorkOrderIds,
+				sandboxes: observed.sandboxes,
+				agentRuns: observed.agentRuns,
+				placementAttempts: observed.placementAttempts,
+				executionEpochs: observed.executionEpochs,
+			}),
+		{ expected: "an ObservedSnapshot with a complete accepted execution-ownership graph" },
+	),
+);
 
 export class GuestHello extends Schema.TaggedClass<GuestHello>()("GuestHello", {
 	protocolVersion: ProtocolVersion,
@@ -448,7 +561,7 @@ export const ProtocolMessage = Schema.Union([
 	ControllerHello,
 	HostHello,
 	DesiredStateEnvelope,
-	ObservedSnapshot,
+	ObservedSnapshotEnvelope,
 	GuestHello,
 	GuestCommandRequest,
 	GuestCommandOutput,

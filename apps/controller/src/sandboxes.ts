@@ -28,7 +28,7 @@ export class SandboxStorageError extends Schema.TaggedErrorClass<SandboxStorageE
 	{ operation: NonEmptyString, cause: Schema.Defect() },
 ) {}
 
-const SandboxRow = Schema.Struct({
+export const SandboxRow = Schema.Struct({
 	sandbox_id: SandboxId,
 	work_order_id: WorkOrderId,
 	host_id: HostId,
@@ -47,7 +47,7 @@ const decodeRevisionRows = Schema.decodeUnknownEffect(Schema.Array(HostDesiredRe
 const storageError = (operation: string) => (cause: unknown) =>
 	SandboxStorageError.make({ operation, cause });
 
-const fromRow = (row: typeof SandboxRow.Type): Sandbox =>
+export const sandboxFromRow = (row: typeof SandboxRow.Type): Sandbox =>
 	Sandbox.make({
 		id: row.sandbox_id,
 		workOrderId: row.work_order_id,
@@ -124,7 +124,7 @@ export const SandboxStoreLive = Layer.effect(
 			);
 			const row = decoded[0];
 			if (row === undefined) return yield* SandboxNotFound.make({ sandboxId });
-			return fromRow(row);
+			return sandboxFromRow(row);
 		});
 
 		return {
@@ -211,7 +211,7 @@ export const SandboxStoreLive = Layer.effect(
 				);
 				return {
 					revision: revisions[0]?.revision ?? 0,
-					sandboxes: decoded.map(fromRow),
+					sandboxes: decoded.map(sandboxFromRow),
 				};
 			}),
 		};

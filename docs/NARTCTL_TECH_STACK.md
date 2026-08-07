@@ -748,6 +748,33 @@ contradiction fails the snapshot closed. The Controller persists this evidence
 and emits `cold-boot-disk` only for a retained disk whose recovery state is
 `ready`. This increment still performs no adoption, boot, stop, or deletion.
 
+Protocol version 6 adds the durable WorkOrder execution-ownership graph to the
+authenticated Host session. Controller stores the WorkOrder, singleton
+AgentRun, initial placement attempt, Sandbox, and Controller-minted initial
+execution epoch in one SQLite transaction. Exact initial-placement replay is
+idempotent; conflicting identity rolls the whole transaction back. Desired and
+observed protocol messages are rejected unless every accepted WorkOrder has one
+complete, internally consistent graph.
+
+The Host's independent acceptance authority is the strict owner-only
+`<dataDir>/sandboxes/<sandboxId>/accepted-work.json`, not `runner.json` and not
+the latest Controller message. The file contains the exact accepted ownership
+graph and ordered epoch history. For an already accepted
+`continue-existing` attempt whose runtime disappeared, Host atomically records
+the old epoch as interrupted and a random Host-minted successor/fencing token
+for its current kernel boot before asking the native runtime to cold boot the
+validated runner envelope. Reconnect replay does not mint another successor.
+Controller accepts at most that single successor, validates its boot and state
+transition, and adopts it atomically. Unknown Host-local accepted work is
+reported and preserved but is not promoted into Controller desire.
+
+This increment intentionally exposes no WorkOrder submission endpoint and has
+no production writer for the first `accepted-work.json`; those arrive with the
+real WorkOrder launch path. A successful native cold boot is reported as
+`waiting-for-guest-agent`, not ready. Guest reconnect/readiness, workload and
+harness recovery, superseded-writer fencing, VMM adoption, and destructive
+recovery actions remain subsequent slices.
+
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
 immutable; exact writes are idempotent; changed content must advance the
@@ -759,9 +786,8 @@ operator creation endpoint yet because WorkOrder placement does not exist; the
 table is the source-of-truth boundary that placement will write later. Empty
 desired state still causes Host-only state to be planned as
 `preserve-unrecognized`; Host-reported state is never promoted into Controller
-desire. Planning remains read-only. Accepted-work and execution-epoch import,
-plan execution, VMM adoption, and disk cold-boot execution build on this
-evidence later.
+desire. Planning remains read-only except for the narrow, validated protocol-v6
+adoption of a known current attempt's one Host recovery successor.
 
 The current owner inspection surface is `nartctl recovery get <host>`. It reads
 the enrolled Host and its current resync state from the Controller's loopback

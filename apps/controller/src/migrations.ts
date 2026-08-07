@@ -27,6 +27,11 @@ export const controllerMigrations = SqliteMigrator.fromRecord({
 	"11_host_sandbox_recovery_plans": loadMigration("0011_host_sandbox_recovery_plans"),
 	"12_controller_sandboxes": loadMigration("0012_controller_sandboxes"),
 	"13_host_sandbox_recovery_metadata": loadMigration("0013_host_sandbox_recovery_metadata"),
+	"14_work_order_ownership": loadMigration("0014_work_order_ownership"),
+	"15_agent_runs": loadMigration("0015_agent_runs"),
+	"16_placement_attempts": loadMigration("0016_placement_attempts"),
+	"17_execution_epochs": loadMigration("0017_execution_epochs"),
+	"18_placement_attempts_host_index": loadMigration("0018_placement_attempts_host_index"),
 });
 
 export const runControllerMigrations = SqliteMigrator.run({

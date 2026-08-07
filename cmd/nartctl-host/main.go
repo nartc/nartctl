@@ -24,6 +24,7 @@ import (
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/runner/firecracker"
 	"github.com/nartc/nartctl/internal/sandboxexercise"
+	"github.com/nartc/nartctl/internal/workrecovery"
 )
 
 var (
@@ -176,6 +177,17 @@ func runServe(arguments []string) error {
 			SandboxInventory: hostinventory.Collector{
 				DataDirectory: config.Storage.DataDir, RuntimeDirectory: runtimeStateDirectory,
 				Platform: config.Platform, ProtocolVersion: protocol.Version, Runtime: nativeRuntime,
+			},
+			WorkRecovery: workrecovery.Service{
+				HostID: hello.HostID, BootID: hello.BootID,
+				Store: workrecovery.FileAcceptanceStore{
+					DataDirectory: config.Storage.DataDir, HostID: hello.HostID,
+				},
+				Envelopes: workrecovery.FileEnvelopeResolver{
+					DataDirectory: config.Storage.DataDir, Platform: config.Platform,
+					ProtocolVersion: protocol.Version,
+				},
+				Runtime: nativeRuntime, Logger: slog.Default(),
 			},
 		},
 	}

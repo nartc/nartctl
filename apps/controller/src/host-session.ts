@@ -1,4 +1,13 @@
-import { IncarnationId, NonEmptyString, type Sandbox, Timestamp } from "@nartctl/domain";
+import {
+	type AgentRun,
+	type ExecutionEpoch,
+	IncarnationId,
+	NonEmptyString,
+	type PlacementAttempt,
+	type Sandbox,
+	Timestamp,
+	type WorkOrder,
+} from "@nartctl/domain";
 import {
 	ControllerHello,
 	DesiredState,
@@ -16,6 +25,7 @@ import { HostResyncStore } from "./host-resync.js";
 import { SandboxExerciseStore } from "./sandbox-exercises.js";
 import { SandboxStore } from "./sandboxes.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
+import { WorkOrderStore } from "./work-orders.js";
 
 export class ControllerSessionIdentity extends Schema.Class<ControllerSessionIdentity>(
 	"ControllerSessionIdentity",
@@ -88,6 +98,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 		const resyncs = yield* HostResyncStore;
 		const sandboxExercises = yield* SandboxExerciseStore;
 		const sandboxStore = yield* SandboxStore;
+		const workOrders = yield* WorkOrderStore;
 		const synchronized = yield* Ref.make(false);
 		const currentTimestamp = Effect.fn("Controller.currentTimestamp")(function* () {
 			const now = yield* Clock.currentTimeMillis;
@@ -103,7 +114,8 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 						revision: 0,
 						acceptedWorkOrders: [],
 						sandboxes: [],
-						agentRunIds: [],
+						agentRuns: [],
+						placementAttempts: [],
 						executionEpochs: [],
 						cancellations: [],
 						inputEnvelopeRefs: [],
@@ -119,6 +131,13 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				readonly revision: number;
 				readonly sandboxes: ReadonlyArray<Sandbox>;
 			},
+			workOrderDesired: {
+				readonly revision: number;
+				readonly workOrders: ReadonlyArray<WorkOrder>;
+				readonly agentRuns: ReadonlyArray<AgentRun>;
+				readonly placementAttempts: ReadonlyArray<PlacementAttempt>;
+				readonly executionEpochs: ReadonlyArray<ExecutionEpoch>;
+			},
 		) {
 			const desired = yield* images.desiredForHost(host.hostId);
 			const exercises = yield* sandboxExercises.desiredForHost(host.hostId);
@@ -126,11 +145,17 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				protocolVersion: PROTOCOL_VERSION,
 				incarnationId: controller.incarnationId,
 				mode: "reconcile",
-				revision: Math.max(desired.revision, exercises.revision, sandboxDesired.revision),
-				acceptedWorkOrders: [],
+				revision: Math.max(
+					desired.revision,
+					exercises.revision,
+					sandboxDesired.revision,
+					workOrderDesired.revision,
+				),
+				acceptedWorkOrders: workOrderDesired.workOrders,
 				sandboxes: sandboxDesired.sandboxes,
-				agentRunIds: [],
-				executionEpochs: [],
+				agentRuns: workOrderDesired.agentRuns,
+				placementAttempts: workOrderDesired.placementAttempts,
+				executionEpochs: workOrderDesired.executionEpochs,
 				cancellations: [],
 				inputEnvelopeRefs: [],
 				baseImageBuilds: desired.builds,
@@ -180,6 +205,13 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					});
 				}
 				const timestamp = yield* currentTimestamp();
+				yield* workOrders.observeHostOwnership(snapshot.hostId, snapshot.bootId, {
+					acceptedWorkOrderIds: snapshot.acceptedWorkOrderIds,
+					sandboxes: snapshot.sandboxes,
+					agentRuns: snapshot.agentRuns,
+					placementAttempts: snapshot.placementAttempts,
+					executionEpochs: snapshot.executionEpochs,
+				});
 				yield* images.observe(snapshot.hostId, snapshot.baseImages, timestamp);
 				yield* sandboxExercises.observe(
 					snapshot.hostId,
@@ -187,6 +219,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					timestamp,
 				);
 				const sandboxDesired = yield* sandboxStore.desiredForHost(snapshot.hostId);
+				const workOrderDesired = yield* workOrders.desiredForHost(snapshot.hostId);
 				if (!(yield* Ref.get(synchronized))) {
 					yield* resyncs.complete(
 						snapshot.hostId,
@@ -199,7 +232,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					);
 					yield* Ref.set(synchronized, true);
 				}
-				yield* writeReconcileState(current.value, sandboxDesired);
+				yield* writeReconcileState(current.value, sandboxDesired, workOrderDesired);
 			}),
 		);
 	},

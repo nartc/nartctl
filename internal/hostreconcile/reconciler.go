@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/nartc/nartctl/internal/protocol"
+	"github.com/nartc/nartctl/internal/workrecovery"
 )
 
 type BaseImageReconciler interface {
@@ -22,18 +23,32 @@ type SandboxInventory interface {
 	Collect(context.Context) ([]protocol.ObservedSandboxInventory, error)
 }
 
+type WorkRecoveryService interface {
+	Reconcile(context.Context, protocol.DesiredState) (workrecovery.Observation, error)
+}
+
 type Reconciler struct {
 	BaseImages       BaseImageReconciler
 	SandboxExercises SandboxExerciseService
 	SandboxInventory SandboxInventory
+	WorkRecovery     WorkRecoveryService
 }
 
 func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.DesiredState) (protocol.ObservedSnapshot, error) {
-	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil || reconciler.SandboxInventory == nil {
+	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil || reconciler.SandboxInventory == nil || reconciler.WorkRecovery == nil {
 		return protocol.ObservedSnapshot{}, errors.New("Host reconciler dependencies are incomplete")
+	}
+	work, err := reconciler.WorkRecovery.Reconcile(ctx, desired)
+	if err != nil {
+		return protocol.ObservedSnapshot{}, fmt.Errorf("reconcile Host-accepted WorkOrders: %w", err)
 	}
 	baseDesired := desired
 	baseDesired.SandboxExercises = []protocol.SandboxExerciseIntent{}
+	baseDesired.AcceptedWorkOrders = []protocol.WorkOrder{}
+	baseDesired.Sandboxes = []protocol.Sandbox{}
+	baseDesired.AgentRuns = []protocol.AgentRun{}
+	baseDesired.PlacementAttempts = []protocol.PlacementAttempt{}
+	baseDesired.ExecutionEpochs = []protocol.ExecutionEpoch{}
 	snapshot, err := reconciler.BaseImages.Reconcile(ctx, baseDesired)
 	if err != nil {
 		return protocol.ObservedSnapshot{}, err
@@ -52,6 +67,11 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 		observed = append(observed, observation)
 	}
 	snapshot.SandboxExercises = observed
+	snapshot.AcceptedWorkOrderIDs = work.AcceptedWorkOrderIDs
+	snapshot.Sandboxes = work.Sandboxes
+	snapshot.AgentRuns = work.AgentRuns
+	snapshot.PlacementAttempts = work.PlacementAttempts
+	snapshot.ExecutionEpochs = work.ExecutionEpochs
 	snapshot.SandboxInventory, err = reconciler.SandboxInventory.Collect(ctx)
 	if err != nil {
 		return protocol.ObservedSnapshot{}, fmt.Errorf("collect Host Sandbox inventory: %w", err)

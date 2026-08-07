@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	Version                = 5
+	Version                = 6
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
@@ -220,6 +220,23 @@ type Sandbox struct {
 	GuestBootID        *RandomID `json:"guestBootId,omitempty"`
 }
 
+type AgentRun struct {
+	ID          RandomID   `json:"id"`
+	WorkOrderID RandomID   `json:"workOrderId"`
+	AttemptIDs  []RandomID `json:"attemptIds"`
+}
+
+type PlacementAttempt struct {
+	ID         RandomID   `json:"id"`
+	AgentRunID RandomID   `json:"agentRunId"`
+	HostID     RandomID   `json:"hostId"`
+	SandboxID  RandomID   `json:"sandboxId"`
+	StartedAt  Timestamp  `json:"startedAt"`
+	EndedAt    *Timestamp `json:"endedAt,omitempty"`
+	State      string     `json:"state"`
+	EpochIDs   []RandomID `json:"epochIds"`
+}
+
 type ExecutionEpoch struct {
 	ID               RandomID   `json:"id"`
 	AttemptID        RandomID   `json:"attemptId"`
@@ -241,7 +258,8 @@ type DesiredState struct {
 	Revision           uint64                  `json:"revision"`
 	AcceptedWorkOrders []WorkOrder             `json:"acceptedWorkOrders"`
 	Sandboxes          []Sandbox               `json:"sandboxes"`
-	AgentRunIDs        []RandomID              `json:"agentRunIds"`
+	AgentRuns          []AgentRun              `json:"agentRuns"`
+	PlacementAttempts  []PlacementAttempt      `json:"placementAttempts"`
 	ExecutionEpochs    []ExecutionEpoch        `json:"executionEpochs"`
 	Cancellations      []RandomID              `json:"cancellations"`
 	InputEnvelopeRefs  []string                `json:"inputEnvelopeRefs"`
@@ -280,6 +298,8 @@ type ObservedSnapshot struct {
 	RestartEvidence          HostRestartEvidence        `json:"restartEvidence"`
 	AcceptedWorkOrderIDs     []RandomID                 `json:"acceptedWorkOrderIds"`
 	Sandboxes                []Sandbox                  `json:"sandboxes"`
+	AgentRuns                []AgentRun                 `json:"agentRuns"`
+	PlacementAttempts        []PlacementAttempt         `json:"placementAttempts"`
 	ExecutionEpochs          []ExecutionEpoch           `json:"executionEpochs"`
 	SandboxInventory         []ObservedSandboxInventory `json:"sandboxInventory"`
 	FreeDiskBytes            uint64                     `json:"freeDiskBytes"`
@@ -613,6 +633,19 @@ func validate(message Message) error {
 		if err := validateHostRestartEvidence(value.BootID, value.RestartEvidence); err != nil {
 			return err
 		}
+		if value.AcceptedWorkOrderIDs == nil || value.Sandboxes == nil || value.AgentRuns == nil ||
+			value.PlacementAttempts == nil || value.ExecutionEpochs == nil {
+			return errors.New("ObservedSnapshot execution ownership must use arrays")
+		}
+		if err := ValidateExecutionOwnership(
+			value.AcceptedWorkOrderIDs,
+			value.Sandboxes,
+			value.AgentRuns,
+			value.PlacementAttempts,
+			value.ExecutionEpochs,
+		); err != nil {
+			return fmt.Errorf("invalid ObservedSnapshot execution ownership: %w", err)
+		}
 		if value.SandboxInventory == nil {
 			return errors.New("ObservedSnapshot sandboxInventory must be an array")
 		}
@@ -657,6 +690,32 @@ func validate(message Message) error {
 		if value.SandboxExercises == nil {
 			return errors.New("DesiredState sandboxExercises must be an array")
 		}
+		if value.AcceptedWorkOrders == nil || value.Sandboxes == nil || value.AgentRuns == nil ||
+			value.PlacementAttempts == nil || value.ExecutionEpochs == nil {
+			return errors.New("DesiredState execution ownership must use arrays")
+		}
+		workOrderIDs := make([]RandomID, 0, len(value.AcceptedWorkOrders))
+		for _, workOrder := range value.AcceptedWorkOrders {
+			if workOrder.Phase != "accepted" {
+				return fmt.Errorf("accepted WorkOrder %s has phase %q", workOrder.ID, workOrder.Phase)
+			}
+			if workOrder.RecoveryPolicy != "continue-existing" && workOrder.RecoveryPolicy != "pause-for-review" {
+				return fmt.Errorf("accepted WorkOrder %s has unsupported recovery policy %q", workOrder.ID, workOrder.RecoveryPolicy)
+			}
+			if workOrder.PlatformConstraints == nil || workOrder.RuntimeOverrides == nil || workOrder.RequestedPreviewPorts == nil {
+				return fmt.Errorf("accepted WorkOrder %s contains missing collections", workOrder.ID)
+			}
+			workOrderIDs = append(workOrderIDs, workOrder.ID)
+		}
+		if err := ValidateExecutionOwnership(
+			workOrderIDs,
+			value.Sandboxes,
+			value.AgentRuns,
+			value.PlacementAttempts,
+			value.ExecutionEpochs,
+		); err != nil {
+			return fmt.Errorf("invalid DesiredState execution ownership: %w", err)
+		}
 		for _, build := range value.BaseImageBuilds {
 			if err := validateBaseImageBuildIntent(build); err != nil {
 				return err
@@ -668,7 +727,7 @@ func validate(message Message) error {
 			}
 		}
 		if value.Mode == "inventory" && (value.Revision != 0 || len(value.AcceptedWorkOrders) != 0 ||
-			len(value.Sandboxes) != 0 || len(value.AgentRunIDs) != 0 || len(value.ExecutionEpochs) != 0 ||
+			len(value.Sandboxes) != 0 || len(value.AgentRuns) != 0 || len(value.PlacementAttempts) != 0 || len(value.ExecutionEpochs) != 0 ||
 			len(value.Cancellations) != 0 || len(value.InputEnvelopeRefs) != 0 ||
 			len(value.BaseImageBuilds) != 0 || len(value.SandboxExercises) != 0) {
 			return errors.New("inventory DesiredState must use revision zero and contain no actionable intents")
@@ -676,6 +735,132 @@ func validate(message Message) error {
 	case DialRequest:
 		if value.Port == 0 {
 			return errors.New("port must be positive")
+		}
+	}
+	return nil
+}
+
+// ValidateExecutionOwnership verifies the complete WorkOrder, AgentRun,
+// placement-attempt, Sandbox, and execution-epoch ownership graph shared by
+// desired and observed Host-session messages.
+func ValidateExecutionOwnership(
+	workOrderIDs []RandomID,
+	sandboxes []Sandbox,
+	runs []AgentRun,
+	attempts []PlacementAttempt,
+	epochs []ExecutionEpoch,
+) error {
+	if len(workOrderIDs) != len(runs) || len(sandboxes) != len(attempts) {
+		return errors.New("execution ownership cardinality is incomplete")
+	}
+	workOrderSet := make(map[RandomID]struct{}, len(workOrderIDs))
+	for _, id := range workOrderIDs {
+		if _, duplicate := workOrderSet[id]; duplicate {
+			return fmt.Errorf("duplicate WorkOrder %s", id)
+		}
+		workOrderSet[id] = struct{}{}
+	}
+	runsByID := make(map[RandomID]AgentRun, len(runs))
+	runByWorkOrder := make(map[RandomID]RandomID, len(runs))
+	declaredAttemptOwner := make(map[RandomID]RandomID, len(attempts))
+	for _, run := range runs {
+		if _, duplicate := runsByID[run.ID]; duplicate {
+			return fmt.Errorf("duplicate AgentRun %s", run.ID)
+		}
+		if _, accepted := workOrderSet[run.WorkOrderID]; !accepted {
+			return fmt.Errorf("AgentRun %s belongs to an unaccepted WorkOrder", run.ID)
+		}
+		if _, duplicate := runByWorkOrder[run.WorkOrderID]; duplicate {
+			return fmt.Errorf("WorkOrder %s has more than one AgentRun", run.WorkOrderID)
+		}
+		if len(run.AttemptIDs) == 0 {
+			return fmt.Errorf("AgentRun %s has no placement attempt", run.ID)
+		}
+		for _, attemptID := range run.AttemptIDs {
+			if _, duplicate := declaredAttemptOwner[attemptID]; duplicate {
+				return fmt.Errorf("placement attempt %s is declared more than once", attemptID)
+			}
+			declaredAttemptOwner[attemptID] = run.ID
+		}
+		runsByID[run.ID] = run
+		runByWorkOrder[run.WorkOrderID] = run.ID
+	}
+	if len(runByWorkOrder) != len(workOrderSet) || len(declaredAttemptOwner) != len(attempts) {
+		return errors.New("AgentRun attempt ownership is incomplete")
+	}
+	sandboxesByID := make(map[RandomID]Sandbox, len(sandboxes))
+	for _, sandbox := range sandboxes {
+		if _, duplicate := sandboxesByID[sandbox.ID]; duplicate {
+			return fmt.Errorf("duplicate Sandbox %s", sandbox.ID)
+		}
+		if _, accepted := workOrderSet[sandbox.WorkOrderID]; !accepted {
+			return fmt.Errorf("Sandbox %s belongs to an unaccepted WorkOrder", sandbox.ID)
+		}
+		if sandbox.CurrentAttemptID == nil || sandbox.CurrentEpochID == nil {
+			return fmt.Errorf("Sandbox %s lacks current attempt or epoch ownership", sandbox.ID)
+		}
+		sandboxesByID[sandbox.ID] = sandbox
+	}
+	attemptsByID := make(map[RandomID]PlacementAttempt, len(attempts))
+	declaredEpochOwner := make(map[RandomID]RandomID, len(epochs))
+	for _, attempt := range attempts {
+		if _, duplicate := attemptsByID[attempt.ID]; duplicate {
+			return fmt.Errorf("duplicate placement attempt %s", attempt.ID)
+		}
+		if declaredAttemptOwner[attempt.ID] != attempt.AgentRunID {
+			return fmt.Errorf("placement attempt %s is not owned by AgentRun %s", attempt.ID, attempt.AgentRunID)
+		}
+		switch attempt.State {
+		case "pending", "running", "succeeded", "failed", "fenced":
+		default:
+			return fmt.Errorf("placement attempt %s has unsupported state %q", attempt.ID, attempt.State)
+		}
+		run, ok := runsByID[attempt.AgentRunID]
+		if !ok {
+			return fmt.Errorf("placement attempt %s references a missing AgentRun", attempt.ID)
+		}
+		sandbox, ok := sandboxesByID[attempt.SandboxID]
+		if !ok || sandbox.WorkOrderID != run.WorkOrderID || sandbox.HostID != attempt.HostID ||
+			sandbox.CurrentAttemptID == nil || *sandbox.CurrentAttemptID != attempt.ID {
+			return fmt.Errorf("placement attempt %s does not match its current Sandbox ownership", attempt.ID)
+		}
+		if len(attempt.EpochIDs) == 0 {
+			return fmt.Errorf("placement attempt %s has no execution epoch", attempt.ID)
+		}
+		for _, epochID := range attempt.EpochIDs {
+			if _, duplicate := declaredEpochOwner[epochID]; duplicate {
+				return fmt.Errorf("execution epoch %s is declared more than once", epochID)
+			}
+			declaredEpochOwner[epochID] = attempt.ID
+		}
+		attemptsByID[attempt.ID] = attempt
+	}
+	if len(declaredEpochOwner) != len(epochs) {
+		return errors.New("placement-attempt epoch ownership is incomplete")
+	}
+	epochsByID := make(map[RandomID]ExecutionEpoch, len(epochs))
+	for _, epoch := range epochs {
+		if _, duplicate := epochsByID[epoch.ID]; duplicate {
+			return fmt.Errorf("duplicate execution epoch %s", epoch.ID)
+		}
+		if declaredEpochOwner[epoch.ID] != epoch.AttemptID {
+			return fmt.Errorf("execution epoch %s is not owned by attempt %s", epoch.ID, epoch.AttemptID)
+		}
+		if epoch.MintedBy != "controller" && epoch.MintedBy != "host-recovery" {
+			return fmt.Errorf("execution epoch %s has unsupported minter %q", epoch.ID, epoch.MintedBy)
+		}
+		switch epoch.State {
+		case "pending", "running", "succeeded", "failed", "interrupted", "fenced":
+		default:
+			return fmt.Errorf("execution epoch %s has unsupported state %q", epoch.ID, epoch.State)
+		}
+		epochsByID[epoch.ID] = epoch
+	}
+	for _, sandbox := range sandboxes {
+		attempt := attemptsByID[*sandbox.CurrentAttemptID]
+		epoch, ok := epochsByID[*sandbox.CurrentEpochID]
+		if attempt.ID == "" || !ok || epoch.AttemptID != attempt.ID {
+			return fmt.Errorf("Sandbox %s current attempt and epoch do not agree", sandbox.ID)
 		}
 	}
 	return nil

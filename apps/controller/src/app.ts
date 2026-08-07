@@ -13,6 +13,7 @@ import { SandboxExerciseStoreLive } from "./sandbox-exercises.js";
 import { SandboxStoreLive } from "./sandboxes.js";
 import { TailnetIdentity } from "./tailnet-identity.js";
 import { userApiServerLayer } from "./user-api.js";
+import { WorkOrderStoreLive } from "./work-orders.js";
 
 export const controllerAppLayer = (
 	config: ControllerConfig,
@@ -29,6 +30,7 @@ export const controllerAppLayer = (
 	const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 	const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
 	const sandboxLayer = SandboxStoreLive.pipe(Layer.provide(dataLayer));
+	const workOrderLayer = WorkOrderStoreLive.pipe(Layer.provide(dataLayer));
 	const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
 	const tailnetIdentityLayer = TailnetIdentity.layerMacOSLocalAPI({
 		sharedDirectory: config.tailscaleLocalApi.sharedDirectory,
@@ -39,6 +41,7 @@ export const controllerAppLayer = (
 		baseImageLayer,
 		sandboxExerciseLayer,
 		sandboxLayer,
+		workOrderLayer,
 		hostResyncLayer,
 		tailnetIdentityLayer,
 	);

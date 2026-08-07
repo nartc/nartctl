@@ -81,7 +81,7 @@ func desiredBaseImageFixture() protocol.DesiredState {
 		IncarnationID: "99999999-9999-4999-8999-999999999999", Revision: 1,
 		Mode:               "reconcile",
 		AcceptedWorkOrders: []protocol.WorkOrder{}, Sandboxes: []protocol.Sandbox{},
-		AgentRunIDs: []protocol.RandomID{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
+		AgentRuns: []protocol.AgentRun{}, PlacementAttempts: []protocol.PlacementAttempt{}, ExecutionEpochs: []protocol.ExecutionEpoch{},
 		Cancellations: []protocol.RandomID{}, InputEnvelopeRefs: []string{},
 		BaseImageBuilds: []protocol.BaseImageBuildIntent{{
 			BuildID:               "10101010-1010-4010-8010-101010101010",

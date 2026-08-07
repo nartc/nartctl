@@ -2385,12 +2385,12 @@ Each Host has one data root, for example:
   sandboxes/
     <sandbox-id>/
       runner.json
+      accepted-work.json
       disk.raw
       snapshots/
       console.log
   runs/
     <attempt-id>/
-      accepted-work-order.json
       events/
       logs/
       artifacts/
@@ -2410,6 +2410,13 @@ needed to cold boot the retained writable disk. Host inventory validates the
 envelope read-only and fails closed on corruption or incompatibility; actual
 adoption and cold-boot execution remain separately authorized reconciliation
 steps.
+
+`accepted-work.json` is a separate bounded, schema-versioned, `0600` authority
+record published atomically only after the Host accepts that exact WorkOrder,
+AgentRun, attempt, Sandbox, and initial execution epoch. Recovery requires both
+files: `runner.json` says how the disk can boot, while `accepted-work.json` says
+which already accepted execution graph the Host may continue. Neither file may
+substitute for the other.
 
 Prepared-image manifests record the pinned base-image digest and the compatibility
 and hygiene metadata from Section 8. Prepared images, writable disks, snapshots,
@@ -2826,10 +2833,26 @@ before destructive reconciliation. The Controller transactionally replaces its
 last accepted Host-local Sandbox inventory only when the snapshot boot and
 incarnation match the active session. From that accepted evidence it also
 transactionally records read-only, explained Sandbox recovery dispositions tied
-to the same boot and incarnation. Accepted WorkOrder/attempt import, disposition
-execution, VMM adoption, and disk cold-boot execution remain later recovery
-increments. Host
-operations and input intents are idempotent. Host events are sequenced,
+to the same boot and incarnation. Protocol version 6 carries the complete
+WorkOrder, AgentRun, placement-attempt, Sandbox, and ordered execution-epoch
+ownership graph in both directions. Controller creates an initial graph in one
+SQLite transaction. A Host may report or recover only a graph it previously
+accepted into the owner-only `accepted-work.json` beside that Sandbox disk;
+`runner.json`, Controller desire, or an unknown Host-local disk cannot fabricate
+acceptance. For an accepted `continue-existing` graph, the Host persists an
+interrupted parent plus one random successor epoch and fresh fencing token for
+the current Host boot before cold-booting the exact retained runner envelope.
+Controller adopts that one successor transactionally when all immutable
+identities and state transitions agree, makes replay idempotent, and preserves
+unknown Host-local accepted work without silently importing it.
+
+The current native recovery action stops honestly at
+`waiting-for-guest-agent`: it proves durable fencing and Firecracker cold boot,
+not Guest readiness or resumed coding work. Writing the initial Host acceptance
+during real WorkOrder launch, Guest reconnect/readiness, harness-session resume,
+superseded-harness termination, VMM adoption, and destructive recovery actions
+remain later increments. Host operations and input intents are idempotent. Host
+events are sequenced,
 acknowledged, and honest about retained-history gaps. Execution epochs are
 fenced, and a superseded local harness is terminated on reconnect. Guest protocol
 compatibility is checked before project execution. These small rules handle

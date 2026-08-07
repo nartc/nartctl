@@ -104,6 +104,7 @@ export const validateHostRecoveryEpoch = Effect.fn("validateHostRecoveryEpoch")(
 		});
 	}
 	if (
+		(parent.state !== "pending" && parent.state !== "running") ||
 		successor.mintedBy !== "host-recovery" ||
 		successor.parentEpochId !== parent.id ||
 		successor.id === parent.id ||
@@ -111,7 +112,7 @@ export const validateHostRecoveryEpoch = Effect.fn("validateHostRecoveryEpoch")(
 	) {
 		return yield* DomainInvariantError.make({
 			invariant: "fresh-recovery-fence",
-			detail: "A Host successor must name its parent and use fresh random epoch and fencing IDs",
+			detail: "A Host successor requires an active parent, must name that parent, and must use fresh random epoch and fencing IDs",
 		});
 	}
 });

@@ -1,6 +1,14 @@
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
-import { BaseImageBuildId, Sandbox, Timestamp } from "@nartctl/domain";
+import {
+	AgentRun,
+	BaseImageBuildId,
+	ExecutionEpoch,
+	PlacementAttempt,
+	Sandbox,
+	Timestamp,
+	WorkOrder,
+} from "@nartctl/domain";
 import { decodeProtocolMessage, PROTOCOL_VERSION } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 import * as Socket from "effect/unstable/socket/Socket";
@@ -21,8 +29,9 @@ import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { ControllerSessionIdentity, serveAuthenticatedHostSession } from "../src/host-session.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
-import { SandboxStore, SandboxStoreLive } from "../src/sandboxes.js";
+import { SandboxStoreLive } from "../src/sandboxes.js";
 import { TailnetIdentity } from "../src/tailnet-identity.js";
+import { InitialPlacement, WorkOrderStore, WorkOrderStoreLive } from "../src/work-orders.js";
 
 const hostId = "11111111-1111-4111-8111-111111111111";
 const hostBootId = "88888888-8888-4888-8888-888888888888";
@@ -51,6 +60,7 @@ const testLayer = Layer.mergeAll(
 	BaseImageStoreLive.pipe(Layer.provide(dataLayer)),
 	SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer)),
 	SandboxStoreLive.pipe(Layer.provide(dataLayer)),
+	WorkOrderStoreLive.pipe(Layer.provide(dataLayer)),
 	HostResyncStoreLive.pipe(Layer.provide(dataLayer)),
 	identityLayer,
 );
@@ -88,7 +98,7 @@ layer(testLayer)("Host session resync gate", (it) => {
 				at("2026-08-06T12:00:00Z"),
 			);
 			const images = yield* BaseImageStore;
-			const sandboxes = yield* SandboxStore;
+			const workOrders = yield* WorkOrderStore;
 			const environment = yield* images.registerEnvironment(
 				Schema.decodeUnknownSync(RegisterEnvironmentRevisionInput)({
 					environmentId: "30303030-3030-4030-8030-303030303030",
@@ -120,15 +130,57 @@ layer(testLayer)("Host session resync gate", (it) => {
 				Schema.decodeUnknownSync(BaseImageBuildId)("10101010-1010-4010-8010-101010101010"),
 				at("2026-08-06T12:01:00Z"),
 			);
-			yield* sandboxes.put(
-				Schema.decodeUnknownSync(Sandbox)({
-					id: "33333333-3333-4333-8333-333333333333",
-					workOrderId: "44444444-4444-4444-8444-444444444444",
-					hostId: host.hostId,
-					templateRevisionId: "55555555-5555-4555-8555-555555555555",
-					desiredState: "running",
-					desiredRevision: 1,
-					observedLifecycle: "recovering",
+			yield* workOrders.commitInitialPlacement(
+				InitialPlacement.make({
+					workOrder: Schema.decodeUnknownSync(WorkOrder)({
+						id: "44444444-4444-4444-8444-444444444444",
+						createdAt: at("2026-08-06T12:01:00Z"),
+						instruction: "Recover the accepted coding task",
+						repositorySshUrl: "git@github.com:nartc/nartctl.git",
+						baseCommit: "0123456789abcdef0123456789abcdef01234567",
+						templateRevisionId: "55555555-5555-4555-8555-555555555555",
+						platformConstraints: ["linux-amd64-firecracker-v1"],
+						runtimeOverrides: {},
+						recoveryPolicy: "continue-existing",
+						requestedPreviewPorts: [],
+						retentionHours: 24,
+						phase: "accepted",
+						pinned: false,
+					}),
+					agentRun: Schema.decodeUnknownSync(AgentRun)({
+						id: "66666666-6666-4666-8666-666666666666",
+						workOrderId: "44444444-4444-4444-8444-444444444444",
+						attemptIds: ["77777777-7777-4777-8777-777777777777"],
+					}),
+					attempt: Schema.decodeUnknownSync(PlacementAttempt)({
+						id: "77777777-7777-4777-8777-777777777777",
+						agentRunId: "66666666-6666-4666-8666-666666666666",
+						hostId: host.hostId,
+						sandboxId: "33333333-3333-4333-8333-333333333333",
+						startedAt: at("2026-08-06T12:01:00Z"),
+						state: "pending",
+						epochIds: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+					}),
+					sandbox: Schema.decodeUnknownSync(Sandbox)({
+						id: "33333333-3333-4333-8333-333333333333",
+						workOrderId: "44444444-4444-4444-8444-444444444444",
+						hostId: host.hostId,
+						templateRevisionId: "55555555-5555-4555-8555-555555555555",
+						desiredState: "running",
+						desiredRevision: 1,
+						observedLifecycle: "recovering",
+						currentAttemptId: "77777777-7777-4777-8777-777777777777",
+						currentEpochId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+					}),
+					initialEpoch: Schema.decodeUnknownSync(ExecutionEpoch)({
+						id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+						attemptId: "77777777-7777-4777-8777-777777777777",
+						mintedBy: "controller",
+						fencingToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+						hostBootId,
+						startedAt: at("2026-08-06T12:01:00Z"),
+						state: "pending",
+					}),
 				}),
 			);
 
@@ -159,6 +211,8 @@ layer(testLayer)("Host session resync gate", (it) => {
 				restartEvidence: { classification: "unknown" },
 				acceptedWorkOrderIds: [],
 				sandboxes: [],
+				agentRuns: [],
+				placementAttempts: [],
 				executionEpochs: [],
 				sandboxInventory: [
 					{
@@ -208,6 +262,10 @@ layer(testLayer)("Host session resync gate", (it) => {
 				assert.strictEqual(reconcile.revision, 2);
 				assert.lengthOf(reconcile.baseImageBuilds, 1);
 				assert.lengthOf(reconcile.sandboxes, 1);
+				assert.lengthOf(reconcile.acceptedWorkOrders, 1);
+				assert.lengthOf(reconcile.agentRuns, 1);
+				assert.lengthOf(reconcile.placementAttempts, 1);
+				assert.lengthOf(reconcile.executionEpochs, 1);
 				assert.strictEqual(
 					reconcile.sandboxes[0]?.id,
 					"33333333-3333-4333-8333-333333333333",
