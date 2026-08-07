@@ -198,7 +198,7 @@ if (command.startsWith("test -d ")) {
   const config = fs.readFileSync(path.join(root, "host.yaml"));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "install-manifest.json"), "utf8"));
   const configDigest = "sha256:" + require("node:crypto").createHash("sha256").update(config).digest("hex");
-  if (manifest.schemaVersion !== 4 || manifest.protocolVersion !== 1 || manifest.builder.fileName !== "${builderAssetName}" || manifest.kernel.fileName !== "${kernelAssetName}" || manifest.config.fileName !== "host.yaml" || manifest.config.size !== config.length || manifest.config.digest !== configDigest) process.exit(4);
+  if (manifest.schemaVersion !== 5 || manifest.protocolVersion !== 1 || manifest.builder.fileName !== "${builderAssetName}" || manifest.kernel.fileName !== "${kernelAssetName}" || manifest.config.fileName !== "host.yaml" || manifest.config.size !== config.length || manifest.config.digest !== configDigest) process.exit(4);
   process.stdout.write(process.env.NARTCTL_FIXTURE_RESPONSE);
 } else if (command.startsWith("rm -f -- ")) {
   for (const name of fs.readdirSync(root)) fs.rmSync(path.join(root, name));

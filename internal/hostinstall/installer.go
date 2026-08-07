@@ -24,9 +24,11 @@ import (
 )
 
 const (
-	ManifestFileName        = "install-manifest.json"
-	HostConfigFileName      = "host.yaml"
-	ManifestSchemaVersion   = 4
+	ManifestFileName   = "install-manifest.json"
+	HostConfigFileName = "host.yaml"
+	// Schema 5 requires the strict nartctl-binary-v2 metadata contract,
+	// including the protocolVersion verified for both Host and Guest.
+	ManifestSchemaVersion   = 5
 	MaximumManifestBytes    = 64 * 1024
 	MaximumReleaseAssetSize = 512 * 1024 * 1024
 )

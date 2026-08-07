@@ -41,6 +41,12 @@ file type, owner, mode, and SELinux label. Match that digest to the helper build
 and schema recorded in `docs/HOST_SSH_BOOTSTRAP.md`. If the mapping is missing,
 stop and ask the owner; do not infer compatibility from application version.
 
+Treat changes to any strict helper-decoded structure as a helper-contract
+change, even when the top-level manifest fields appear unchanged. This includes
+embedded Host/Guest binary metadata and builder identity. Such a release must
+advance the install-manifest schema and must not be staged through the older
+helper.
+
 Use bounded read-only Host commands such as:
 
 ```sh

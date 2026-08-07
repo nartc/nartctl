@@ -830,6 +830,15 @@ identities and requires the Host and Guest values to match. Protocol identity is
 therefore part of the immutable release contract rather than a manual installer
 setting.
 
+The fixed privileged Host helper owns a second, explicit compatibility
+boundary. Every closed structure it decodes is part of that boundary, including
+the install manifest, embedded Host/Guest metadata, and builder identity. A
+release that adds a required field or advances any of those formats must also
+advance the install-manifest schema. An older helper rejects the new top-level
+schema before interpreting staged assets; the operator upgrades the helper from
+the exact immutable release commit and only then retries the application
+transaction.
+
 Repository release immutability is enabled. The release workflow publishes the
 complete asset matrix once from an exact tag by calling GitHub's REST API. It
 uses the workflow's ephemeral `GITHUB_TOKEN` for repository and Actions reads,

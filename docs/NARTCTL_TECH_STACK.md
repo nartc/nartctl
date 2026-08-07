@@ -1517,6 +1517,14 @@ verified Host and Guest binary metadata and requires both binaries to match; it
 never supplies that value from a separately maintained installer constant. The
 kernel separately matches the repository's exact size and digest pin.
 
+The privileged Host helper treats every closed structure it decodes as part of
+its own compatibility boundary. Adding a required field or advancing the
+format of the install manifest, embedded Host/Guest metadata, builder identity,
+or another helper-verified object requires advancing the install-manifest
+schema in the same release. The old helper must reject that new schema before
+it interprets staged assets; the operator then upgrades the fixed helper from
+the exact immutable release commit before retrying the application install.
+
 There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
 Hosts. M5 receives the Effect CLI inside its Controller archive; m2 and tower
 receive `nartctl-host`, whose diagnostic subcommands require no Node runtime.

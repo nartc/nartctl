@@ -262,24 +262,24 @@ func TestInstallerRejectsExtraStagingEntryBeforePublishing(t *testing.T) {
 	}
 }
 
-func TestInstallerRejectsLegacyManifestBeforePublishing(t *testing.T) {
+func TestInstallerRejectsPreviousManifestSchemaBeforePublishing(t *testing.T) {
 	t.Parallel()
 
 	fixture := makeInstallFixture(t)
-	fixture.manifest.SchemaVersion = 1
+	fixture.manifest.SchemaVersion = ManifestSchemaVersion - 1
 	writeManifest(t, fixture.paths.Staging, fixture.manifest)
 	controller := &fakeController{}
 	if _, err := fixture.installer(controller).Install(context.Background()); err == nil {
-		t.Fatal("legacy install manifest was accepted")
+		t.Fatal("previous install manifest schema was accepted")
 	}
 	if controller.restarts != 0 || controller.stops != 0 {
-		t.Fatal("service changed after legacy manifest rejection")
+		t.Fatal("service changed after previous manifest schema rejection")
 	}
 	if _, err := os.Lstat(fixture.config.Path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("configuration was installed from a legacy manifest: %v", err)
+		t.Fatalf("configuration was installed from a previous manifest schema: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("release was published from a legacy manifest: %v", err)
+		t.Fatalf("release was published from a previous manifest schema: %v", err)
 	}
 }
 

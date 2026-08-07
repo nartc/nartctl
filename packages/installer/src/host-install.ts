@@ -9,6 +9,7 @@ import { executeProcess, type ProcessExecutor } from "./process.js";
 const remoteStagingPath = "/var/tmp/nartctl-installer/incoming";
 const remoteHelperPath = "/usr/local/libexec/nartctl-install-host";
 const hostConfigFileName = "host.yaml";
+const installManifestSchemaVersion = 5;
 const maximumHostConfigBytes = 1024 * 1024;
 const hostNamePattern = /^[a-zA-Z0-9._-]+$/;
 
@@ -187,7 +188,7 @@ export const installLinuxHostRelease = Effect.fn("Installer.installLinuxHostRele
 			const fs = yield* FileSystem.FileSystem;
 			const manifestPath = yield* fs.makeTempFileScoped({ prefix: "nartctl-install-" });
 			const manifest = {
-				schemaVersion: 4,
+				schemaVersion: installManifestSchemaVersion,
 				tag: hostAsset.tag,
 				commit: hostAsset.commit,
 				protocolVersion,
