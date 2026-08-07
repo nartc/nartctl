@@ -28,7 +28,7 @@ const (
 	HostConfigFileName = "host.yaml"
 	// Schema 5 requires the strict nartctl-binary-v2 metadata contract,
 	// including the protocolVersion verified for both Host and Guest.
-	ManifestSchemaVersion   = 5
+	ManifestSchemaVersion   = release.InstallManifestSchemaVersion
 	MaximumManifestBytes    = 64 * 1024
 	MaximumReleaseAssetSize = 512 * 1024 * 1024
 )

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/imagebuilder"
+	"github.com/nartc/nartctl/internal/release"
 )
 
 const (
@@ -57,8 +58,12 @@ func LoadInstalledRelease(path string, build host.BuildInfo) (InstalledRelease, 
 	if err := ensureJSONEOF(decoder); err != nil {
 		return InstalledRelease{}, fmt.Errorf("decode installed release manifest: %w", err)
 	}
-	if manifest.SchemaVersion != 4 {
-		return InstalledRelease{}, fmt.Errorf("installed release manifest schema is %d, expected 4", manifest.SchemaVersion)
+	if manifest.SchemaVersion != release.InstallManifestSchemaVersion {
+		return InstalledRelease{}, fmt.Errorf(
+			"installed release manifest schema is %d, expected %d",
+			manifest.SchemaVersion,
+			release.InstallManifestSchemaVersion,
+		)
 	}
 	if manifest.Tag != build.Version || manifest.Commit != build.Commit {
 		return InstalledRelease{}, errors.New("installed release manifest does not match the running Host build")

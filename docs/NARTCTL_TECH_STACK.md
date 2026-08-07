@@ -1523,7 +1523,9 @@ format of the install manifest, embedded Host/Guest metadata, builder identity,
 or another helper-verified object requires advancing the install-manifest
 schema in the same release. The old helper must reject that new schema before
 it interprets staged assets; the operator then upgrades the fixed helper from
-the exact immutable release commit before retrying the application install.
+the exact immutable release commit before retrying the application install. The
+Go helper and all Host-side installed-manifest readers consume one shared schema
+constant.
 
 There is no separate Darwin/Linux `nartctl` Controller-CLI asset for execution
 Hosts. M5 receives the Effect CLI inside its Controller archive; m2 and tower

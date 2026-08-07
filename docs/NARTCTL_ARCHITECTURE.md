@@ -837,7 +837,9 @@ release that adds a required field or advances any of those formats must also
 advance the install-manifest schema. An older helper rejects the new top-level
 schema before interpreting staged assets; the operator upgrades the helper from
 the exact immutable release commit and only then retries the application
-transaction.
+transaction. The privileged publisher and every Go reader of the installed
+manifest use one shared schema constant so activation cannot publish a manifest
+that the same Host release rejects during readiness.
 
 Repository release immutability is enabled. The release workflow publishes the
 complete asset matrix once from an exact tag by calling GitHub's REST API. It

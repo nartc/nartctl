@@ -9,6 +9,7 @@ import (
 
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/protocol"
+	"github.com/nartc/nartctl/internal/release"
 )
 
 func TestLoadInstalledReleaseRequiresExactRunningBuildAndSchema(t *testing.T) {
@@ -16,7 +17,7 @@ func TestLoadInstalledReleaseRequiresExactRunningBuildAndSchema(t *testing.T) {
 
 	build := installedBuildFixture()
 	path := writeInstalledManifest(t, map[string]any{
-		"schemaVersion":   4,
+		"schemaVersion":   release.InstallManifestSchemaVersion,
 		"tag":             build.Version,
 		"commit":          build.Commit,
 		"protocolVersion": protocol.Version,
@@ -48,7 +49,7 @@ func TestLoadInstalledReleaseRejectsUnknownFields(t *testing.T) {
 
 	build := installedBuildFixture()
 	path := writeInstalledManifest(t, map[string]any{
-		"schemaVersion":   4,
+		"schemaVersion":   release.InstallManifestSchemaVersion,
 		"tag":             build.Version,
 		"commit":          build.Commit,
 		"protocolVersion": protocol.Version,
@@ -62,6 +63,27 @@ func TestLoadInstalledReleaseRejectsUnknownFields(t *testing.T) {
 	})
 	if _, err := LoadInstalledRelease(path, build); err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Fatalf("unexpected unknown-field result: %v", err)
+	}
+}
+
+func TestLoadInstalledReleaseRejectsPreviousSchema(t *testing.T) {
+	t.Parallel()
+
+	build := installedBuildFixture()
+	path := writeInstalledManifest(t, map[string]any{
+		"schemaVersion":   release.InstallManifestSchemaVersion - 1,
+		"tag":             build.Version,
+		"commit":          build.Commit,
+		"protocolVersion": protocol.Version,
+		"config":          map[string]any{},
+		"host":            map[string]any{},
+		"guest":           map[string]any{},
+		"builder":         map[string]any{},
+		"kernel":          map[string]any{},
+		"builderImageId":  "sha256:" + strings.Repeat("a", 64),
+	})
+	if _, err := LoadInstalledRelease(path, build); err == nil || !strings.Contains(err.Error(), "expected 5") {
+		t.Fatalf("unexpected previous-schema result: %v", err)
 	}
 }
 

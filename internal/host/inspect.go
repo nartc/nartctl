@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nartc/nartctl/internal/release"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -529,8 +530,8 @@ func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build 
 	if err := ensureJSONEOF(decoder); err != nil {
 		return imageBuilderProbeResult{}, fmt.Errorf("decode installed release manifest: %w", err)
 	}
-	if manifest.SchemaVersion != 4 {
-		return imageBuilderProbeResult{}, fmt.Errorf("installed release manifest schema is %d, expected 4", manifest.SchemaVersion)
+	if err := validateInstalledReleaseManifestSchema(manifest.SchemaVersion); err != nil {
+		return imageBuilderProbeResult{}, err
 	}
 	if manifest.Tag != build.Version || manifest.Commit != build.Commit {
 		return imageBuilderProbeResult{}, errors.New("installed release manifest does not match the running Host build")
@@ -602,6 +603,17 @@ func probeInstalledImageBuilder(ctx context.Context, config DockerConfig, build 
 		}
 	}
 	return expected, nil
+}
+
+func validateInstalledReleaseManifestSchema(schemaVersion int) error {
+	if schemaVersion != release.InstallManifestSchemaVersion {
+		return fmt.Errorf(
+			"installed release manifest schema is %d, expected %d",
+			schemaVersion,
+			release.InstallManifestSchemaVersion,
+		)
+	}
+	return nil
 }
 
 func normalizeDockerArchitecture(architecture string) string {

@@ -13,9 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nartc/nartctl/internal/release"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
+
+func TestInstalledReleaseManifestSchemaUsesSharedContract(t *testing.T) {
+	t.Parallel()
+
+	if err := validateInstalledReleaseManifestSchema(release.InstallManifestSchemaVersion); err != nil {
+		t.Fatalf("current installed release manifest schema was rejected: %v", err)
+	}
+	if err := validateInstalledReleaseManifestSchema(release.InstallManifestSchemaVersion - 1); err == nil || !strings.Contains(err.Error(), "expected 5") {
+		t.Fatalf("unexpected previous-schema result: %v", err)
+	}
+}
 
 func TestInspectorReportsHonestReadyTowerInventory(t *testing.T) {
 	t.Parallel()
