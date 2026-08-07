@@ -2,12 +2,14 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
 import {
 	AgentRun,
+	BootId,
 	ExecutionEpoch,
 	PlacementAttempt,
 	Sandbox,
 	Timestamp,
 	WorkOrder,
 } from "@nartctl/domain";
+import { ObservedWorkOrderExecution, WorkOrderLaunchIntent } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 
 import {
@@ -30,7 +32,7 @@ const testLayer = Layer.merge(
 const at = Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:00:00Z");
 const recoveredAt = Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:05:00Z");
 const hostId = "11111111-1111-4111-8111-111111111111";
-const hostBootId = "88888888-8888-4888-8888-888888888888";
+const hostBootId = Schema.decodeUnknownSync(BootId)("88888888-8888-4888-8888-888888888888");
 
 const makePlacement = (overrides?: {
 	readonly workOrderId?: string;
@@ -102,6 +104,26 @@ const makePlacement = (overrides?: {
 	});
 };
 
+const makeLaunch = (placement: InitialPlacement) =>
+	Schema.decodeUnknownSync(WorkOrderLaunchIntent)({
+		workOrderId: placement.workOrder.id,
+		sandboxId: placement.sandbox.id,
+		baseImageId: "c".repeat(64),
+		diskDigest: `sha256:${"d".repeat(64)}`,
+		platform: "linux-amd64-firecracker-v1",
+		preparedImageRevision: "20202020-2020-4020-8020-202020202020",
+		configuredTemplateRevisionId: placement.workOrder.templateRevisionId,
+		guestVersion: "v0.9.0",
+		resources: { vcpus: 2, memoryMiB: 2048, diskGiB: 4 },
+		command: {
+			argv: ["/bin/sh", "-c", "printf nartctl-work-order"],
+			workingDirectory: "/workspace",
+			environment: {},
+			timeoutSeconds: 30,
+			maxOutputBytes: 65536,
+		},
+	});
+
 layer(testLayer)("Controller WorkOrder ownership", (it) => {
 	it.effect("atomically commits and replays a complete initial placement", () =>
 		Effect.gen(function* () {
@@ -116,7 +138,14 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 				at,
 			);
 			const store = yield* WorkOrderStore;
-			const placement = makePlacement();
+			const placement = makePlacement({
+				workOrderId: "51515151-5151-4515-8515-515151515151",
+				agentRunId: "52525252-5252-4525-8525-525252525252",
+				attemptId: "53535353-5353-4535-8535-535353535353",
+				sandboxId: "54545454-5454-4545-8545-545454545454",
+				epochId: "56565656-5656-4565-8565-565656565656",
+				fencingToken: "57575757-5757-4575-8575-575757575757",
+			});
 			assert.deepStrictEqual(yield* store.commitInitialPlacement(placement), placement);
 			assert.deepStrictEqual(
 				yield* store.getInitialPlacement(placement.workOrder.id),
@@ -178,6 +207,98 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 		}),
 	);
 
+	it.effect("atomically places, dispatches, and completes the first WorkOrder", () =>
+		Effect.gen(function* () {
+			const enrollments = yield* HostEnrollmentStore;
+			yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId,
+					name: "tower",
+					tailscaleNodeId: "ntj8rNnjLK11CNTRL",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				at,
+			);
+			const store = yield* WorkOrderStore;
+			const placement = makePlacement({
+				workOrderId: "61616161-6161-4616-8161-616161616161",
+				agentRunId: "62626262-6262-4626-8262-626262626262",
+				attemptId: "63636363-6363-4636-8363-636363636363",
+				sandboxId: "64646464-6464-4646-8464-646464646464",
+				epochId: "65656565-6565-4656-8565-656565656565",
+				fencingToken: "67676767-6767-4676-8767-676767676767",
+			});
+			const launch = makeLaunch(placement);
+			yield* store.commitInitialPlacement(placement, launch, at);
+
+			let placed = yield* store.getPlacedWorkOrder(placement.workOrder.id);
+			assert.strictEqual(placed.execution.status, "pending");
+			assert.deepStrictEqual(placed.execution.launch, launch);
+			let desired = yield* store.desiredForHost(placement.attempt.hostId);
+			assert.deepStrictEqual(desired.launches, [launch]);
+			const pendingRevision = desired.revision;
+
+			const finishedAt = recoveredAt;
+			const guestBootId = Schema.decodeUnknownSync(BootId)(
+				"30303030-3030-4030-8030-303030303030",
+			);
+			const terminalAttempt = PlacementAttempt.make({
+				...placement.attempt,
+				state: "succeeded",
+				endedAt: finishedAt,
+			});
+			const terminalEpoch = ExecutionEpoch.make({
+				...placement.initialEpoch,
+				state: "succeeded",
+				endedAt: finishedAt,
+			});
+			const terminalSandbox = Sandbox.make({
+				...placement.sandbox,
+				observedLifecycle: "ready",
+				guestBootId,
+			});
+			const execution = Schema.decodeUnknownSync(ObservedWorkOrderExecution)({
+				workOrderId: placement.workOrder.id,
+				sandboxId: placement.sandbox.id,
+				status: "succeeded",
+				guestBootId,
+				command: {
+					output: [
+						{
+							sequence: 1,
+							stream: "stdout",
+							dataBase64: "bmFydGN0bC13b3JrLW9yZGVy",
+						},
+					],
+					exitCode: 0,
+					timedOut: false,
+					outputTruncated: false,
+				},
+				detail: "WorkOrder accepted, Sandbox booted, and Guest workload succeeded",
+			});
+			yield* store.observeHostOwnership(
+				placement.attempt.hostId,
+				hostBootId,
+				{
+					acceptedWorkOrderIds: [placement.workOrder.id],
+					sandboxes: [terminalSandbox],
+					agentRuns: [placement.agentRun],
+					placementAttempts: [terminalAttempt],
+					executionEpochs: [terminalEpoch],
+					executions: [execution],
+				},
+				finishedAt,
+			);
+
+			placed = yield* store.getPlacedWorkOrder(placement.workOrder.id);
+			assert.strictEqual(placed.execution.status, "succeeded");
+			assert.deepStrictEqual(placed.execution.observation, execution);
+			desired = yield* store.desiredForHost(placement.attempt.hostId);
+			assert.deepStrictEqual(desired.launches, []);
+			assert.strictEqual(desired.revision, pendingRevision + 1);
+		}),
+	);
+
 	it.effect("adopts one fenced Host recovery epoch exactly once", () =>
 		Effect.gen(function* () {
 			const recoveryHostId = "21212121-2121-4121-8121-212121212121";
@@ -234,6 +355,7 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 				agentRuns: [placement.agentRun],
 				placementAttempts: [attempt],
 				executionEpochs: [interruptedParent, successor],
+				executions: [],
 			};
 
 			yield* store.observeHostOwnership(
@@ -320,6 +442,7 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 						}),
 						successor,
 					],
+					executions: [],
 				})
 				.pipe(Effect.flip);
 			assert.strictEqual(conflict._tag, "WorkOrderOwnershipConflict");
@@ -361,6 +484,7 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 					agentRuns: [unknown.agentRun],
 					placementAttempts: [unknown.attempt],
 					executionEpochs: [unknown.initialEpoch],
+					executions: [],
 				},
 			);
 			assert.deepStrictEqual(yield* store.desiredForHost(unknown.attempt.hostId), {
@@ -369,6 +493,7 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 				agentRuns: [],
 				placementAttempts: [],
 				executionEpochs: [],
+				launches: [],
 			});
 			const missing = yield* store
 				.getInitialPlacement(unknown.workOrder.id)

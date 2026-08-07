@@ -2846,6 +2846,19 @@ Controller adopts that one successor transactionally when all immutable
 identities and state transitions agree, makes replay idempotent, and preserves
 unknown Host-local accepted work without silently importing it.
 
+Protocol version 7 adds the first production launch/result path for that graph.
+The loopback owner API and `nartctl work submit <file>` create the WorkOrder,
+singleton AgentRun, initial attempt, Sandbox, Controller-minted epoch, and
+immutable launch intent in one SQLite transaction. After synchronization, the
+Controller sends the launch only to the Host that owns the selected successful
+base-image build. The Host clones the standalone disk and writes `runner.json`
+and the complete owner-only `accepted-work.json` before starting Firecracker.
+It then validates Guest identity, executes the bounded reviewed command,
+persists terminal command evidence beside the Sandbox, and reports that result
+through desired-state reconciliation. `nartctl work get <id>` reads the same
+Controller projection. Repeated desired state or Controller reads replay the
+immutable result without launching a second VM or command.
+
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
 accepts only a `GuestHello` whose Sandbox, Guest release, prepared-image
@@ -2853,13 +2866,13 @@ revision, and configured-Template revision agree with the retained recovery
 envelope. The first validated Guest boot ID is captured as observation. A
 validated connection is retained by the running Host process and the Sandbox
 advances to `configuring-guest`; an identity mismatch or handshake deadline
-fails the recovery and stops the VM. This proves durable fencing,
-Firecracker cold boot, and Guest reconnect—not Init, inputs, workload
-readiness, or resumed coding work. Writing the initial Host acceptance during
-real WorkOrder launch, Guest configuration/readiness, harness-session resume,
-superseded-harness termination, VMM adoption, and destructive recovery actions
-remain later increments. Host operations and input intents are idempotent. Host
-events are sequenced,
+fails the recovery and stops the VM. This proves durable fencing, Firecracker
+cold boot, and Guest reconnect. Protocol version 7 now writes the initial Host
+acceptance and runs one credentialless infrastructure workload; repository
+materialization, Template Init/readiness, protected inputs, HarnessSession
+execution/resume, superseded-harness termination, VMM adoption, and destructive
+recovery actions remain later increments. Host operations and input intents are
+idempotent. Host events are sequenced,
 acknowledged, and honest about retained-history gaps. Execution epochs are
 fenced, and a superseded local harness is terminated on reconnect. Guest protocol
 compatibility is checked before project execution. These small rules handle
@@ -2929,8 +2942,19 @@ Each phase ends with a real operator path and a recovery test.
   marker, and destroy it.
 - Delete the prepared source after cloning and prove the retained standalone
   Sandbox still boots before implementing prepared-image pruning.
-- Prove Host reboot detection, Controller restart/restore full resync, process
-  adoption, disk retention, Guest compatibility, and readiness.
+- **First-WorkOrder gate:** before adding any further recovery behavior, submit
+  one credentialless WorkOrder through `nartctl`, atomically record and place its
+  ownership graph on Tower, durably write the complete Host acceptance before
+  acknowledging it, clone and boot its Sandbox, execute one bounded reviewed
+  workload through the Guest protocol, persist the terminal evidence, and read
+  the same result back through the Controller API and CLI. This is the first
+  production writer for `accepted-work.json`; it must not be implemented as a
+  `SandboxExercise` alias.
+- After that gate works, prove Host reboot detection, Controller restart/restore
+  full resync, process adoption, disk retention, Guest compatibility, and
+  readiness against the real accepted WorkOrder path. Recovery prototypes may
+  establish contracts before this point, but they do not advance beyond what
+  the launch path can produce and exercise.
 
 ### Phase 2 — real vfkit vertical slice on m2
 
@@ -2955,10 +2979,10 @@ Each phase ends with a real operator path and a recovery test.
   readiness, scrub/canary checks, and atomic image manifest publication.
 - Implement Init marker, Workload, readiness, and Host filesystem layout.
 
-### Phase 4 — WorkOrders and Pi-compatible autonomous work
+### Phase 4 — Pi-compatible autonomous coding work
 
-- Submit context from M5 through `nartctl`.
-- Durably accept on a Host before acknowledgement.
+- Extend the Phase 1 WorkOrder path with repository context transport from M5,
+  Template-controlled Init/Workload commands, and the real coding harness.
 - Launch Pi or the selected first harness inside the VM in its autonomous mode.
 - Return logs, artifacts, terminal access, and previews while Pi, Plannotator,
   Polygraph, Git, or another owner-selected tool owns any commit, push,

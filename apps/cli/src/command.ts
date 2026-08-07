@@ -4,7 +4,7 @@ import {
 	StartSandboxExerciseRequest,
 	UnenrollHostRequest,
 } from "@nartctl/controller-client";
-import { BaseImageBuildId, NonEmptyString, SandboxId } from "@nartctl/domain";
+import { BaseImageBuildId, NonEmptyString, SandboxId, WorkOrderId } from "@nartctl/domain";
 import { Effect, Schema } from "effect";
 
 export class CliUsageError extends Schema.TaggedErrorClass<CliUsageError>()("CliUsageError", {
@@ -20,6 +20,8 @@ export const usage = [
 	"  nartctl image get <build-id> [--controller <url>]",
 	"  nartctl sandbox exercise --base-image-build-id <uuid> [--controller <url>]",
 	"  nartctl sandbox get <exercise-id> [--controller <url>]",
+	"  nartctl work submit <file> [--controller <url>]",
+	"  nartctl work get <work-order-id> [--controller <url>]",
 	"  nartctl recovery get <host> [--controller <url>]",
 ].join("\n");
 
@@ -58,6 +60,16 @@ export type CliCommand =
 			readonly _tag: "GetSandboxExercise";
 			readonly controllerUrl: URL;
 			readonly exerciseId: typeof SandboxId.Type;
+	  }
+	| {
+			readonly _tag: "StartWorkOrder";
+			readonly controllerUrl: URL;
+			readonly filePath: string;
+	  }
+	| {
+			readonly _tag: "GetWorkOrder";
+			readonly controllerUrl: URL;
+			readonly workOrderId: typeof WorkOrderId.Type;
 	  }
 	| {
 			readonly _tag: "GetHostRecovery";
@@ -302,6 +314,45 @@ const parseRecoveryGetArguments = Effect.fn("Cli.parseRecoveryGetArguments")(fun
 	return command;
 });
 
+const parseWorkSubmitArguments = Effect.fn("Cli.parseWorkSubmitArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const filePath = arguments_[2];
+	if (
+		filePath === undefined ||
+		filePath.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
+	const command: CliCommand = { _tag: "StartWorkOrder", controllerUrl, filePath };
+	return command;
+});
+
+const parseWorkGetArguments = Effect.fn("Cli.parseWorkGetArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const rawWorkOrderId = arguments_[2];
+	if (
+		rawWorkOrderId === undefined ||
+		rawWorkOrderId.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const workOrderId = yield* Schema.decodeUnknownEffect(WorkOrderId)(rawWorkOrderId).pipe(
+		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
+	);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
+	const command: CliCommand = { _tag: "GetWorkOrder", controllerUrl, workOrderId };
+	return command;
+});
+
 export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 	arguments_: ReadonlyArray<string>,
 	defaultControllerUrl: URL = new URL("http://127.0.0.1:7337/"),
@@ -324,6 +375,12 @@ export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 		}
 		if (arguments_[0] === "recovery" && arguments_[1] === "get") {
 			return yield* parseRecoveryGetArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "work" && arguments_[1] === "submit") {
+			return yield* parseWorkSubmitArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "work" && arguments_[1] === "get") {
+			return yield* parseWorkGetArguments(arguments_, defaultControllerUrl);
 		}
 		return yield* CliUsageError.make({ detail: usage });
 	}

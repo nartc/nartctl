@@ -235,6 +235,7 @@ layer(testLayer)("Host session resync gate", (it) => {
 				lastAcknowledgedSequence: 0,
 				baseImages: [],
 				sandboxExercises: [],
+				workOrderExecutions: [],
 			});
 			const outgoing: Array<string> = [];
 			yield* Effect.scoped(

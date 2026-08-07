@@ -1,6 +1,6 @@
 {
 	"_tag": "DesiredState",
-	"protocolVersion": 6,
+	"protocolVersion": 7,
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
 	"mode": "reconcile",
 	"revision": 1,
@@ -66,5 +66,25 @@
 	"cancellations": [],
 	"inputEnvelopeRefs": [],
 	"baseImageBuilds": [],
-	"sandboxExercises": []
+	"sandboxExercises": [],
+	"workOrderLaunches": [
+		{
+			"workOrderId": "44444444-4444-4444-8444-444444444444",
+			"sandboxId": "33333333-3333-4333-8333-333333333333",
+			"baseImageId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			"diskDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+			"platform": "linux-amd64-firecracker-v1",
+			"preparedImageRevision": "20202020-2020-4020-8020-202020202020",
+			"configuredTemplateRevisionId": "55555555-5555-4555-8555-555555555555",
+			"guestVersion": "v0.9.0",
+			"resources": { "vcpus": 2, "memoryMiB": 2048, "diskGiB": 4 },
+			"command": {
+				"argv": ["/bin/sh", "-c", "printf nartctl-work-order"],
+				"workingDirectory": "/workspace",
+				"environment": {},
+				"timeoutSeconds": 30,
+				"maxOutputBytes": 65536
+			}
+		}
+	]
 }

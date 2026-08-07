@@ -29,7 +29,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -157,6 +157,65 @@ export class SandboxCommandObservation extends Schema.Class<SandboxCommandObserv
 	outputTruncated: Schema.Boolean,
 }) {}
 
+const WorkOrderCommandArgument = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(16_384)),
+	Schema.check(Schema.isPattern(/^[^\0]+$/, { expected: "a nonempty NUL-free argument" })),
+);
+
+export class WorkOrderCommand extends Schema.Class<WorkOrderCommand>("WorkOrderCommand")({
+	argv: Schema.Array(WorkOrderCommandArgument).pipe(
+		Schema.check(Schema.isMinLength(1)),
+		Schema.check(Schema.isMaxLength(256)),
+	),
+	workingDirectory: NonEmptyString.pipe(
+		Schema.check(
+			Schema.isPattern(/^\/[^\0]*$/, { expected: "an absolute NUL-free Guest path" }),
+		),
+	),
+	environment: Schema.Record(
+		NonEmptyString.pipe(
+			Schema.check(Schema.isPattern(/^[^=\0]+$/, { expected: "a valid environment name" })),
+		),
+		Schema.String.pipe(
+			Schema.check(
+				Schema.isPattern(/^[^\0]*$/, { expected: "a NUL-free environment value" }),
+			),
+		),
+	),
+	timeoutSeconds: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(3600))),
+	maxOutputBytes: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(512 * 1024))),
+}) {}
+
+export class WorkOrderLaunchIntent extends Schema.Class<WorkOrderLaunchIntent>(
+	"WorkOrderLaunchIntent",
+)({
+	workOrderId: WorkOrderId,
+	sandboxId: SandboxId,
+	baseImageId: BaseImageId,
+	diskDigest: Sha256Digest,
+	platform: Platform,
+	preparedImageRevision: EnvironmentRevisionId,
+	configuredTemplateRevisionId: TemplateRevisionId,
+	guestVersion: GuestReleaseVersion,
+	resources: Schema.Struct({
+		vcpus: PositiveInteger,
+		memoryMiB: PositiveInteger,
+		diskGiB: PositiveInteger,
+	}),
+	command: WorkOrderCommand,
+}) {}
+
+export class ObservedWorkOrderExecution extends Schema.Class<ObservedWorkOrderExecution>(
+	"ObservedWorkOrderExecution",
+)({
+	workOrderId: WorkOrderId,
+	sandboxId: SandboxId,
+	status: Schema.Literals(["succeeded", "failed"]),
+	guestBootId: Schema.optionalKey(BootId),
+	command: Schema.optionalKey(SandboxCommandObservation),
+	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
+}) {}
+
 export class ObservedSandboxExercise extends Schema.Class<ObservedSandboxExercise>(
 	"ObservedSandboxExercise",
 )({
@@ -268,6 +327,22 @@ const ObservedSandboxExerciseEvidence = ObservedSandboxExercise.check(
 	),
 );
 
+const ObservedWorkOrderExecutionEvidence = ObservedWorkOrderExecution.check(
+	Schema.makeFilter(
+		(execution) => {
+			if (execution.status === "succeeded") {
+				return (
+					execution.guestBootId !== undefined &&
+					execution.command !== undefined &&
+					isSuccessfulSandboxCommand(execution.command)
+				);
+			}
+			return execution.command === undefined || execution.guestBootId !== undefined;
+		},
+		{ expected: "consistent WorkOrder execution terminal evidence" },
+	),
+);
+
 export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredState", {
 	protocolVersion: ProtocolVersion,
 	incarnationId: IncarnationId,
@@ -282,6 +357,7 @@ export class DesiredState extends Schema.TaggedClass<DesiredState>()("DesiredSta
 	inputEnvelopeRefs: Schema.Array(NonEmptyString),
 	baseImageBuilds: Schema.Array(BaseImageBuildIntent),
 	sandboxExercises: Schema.Array(SandboxExerciseIntent),
+	workOrderLaunches: Schema.Array(WorkOrderLaunchIntent),
 }) {}
 
 const hasUniqueIds = <T extends { readonly id: string }>(values: ReadonlyArray<T>): boolean =>
@@ -374,17 +450,32 @@ const DesiredStateEnvelope = DesiredState.check(
 					desired.cancellations.length === 0 &&
 					desired.inputEnvelopeRefs.length === 0 &&
 					desired.baseImageBuilds.length === 0 &&
-					desired.sandboxExercises.length === 0
+					desired.sandboxExercises.length === 0 &&
+					desired.workOrderLaunches.length === 0
 				);
 			}
+			const workOrderIds = new Set(
+				desired.acceptedWorkOrders.map((workOrder) => workOrder.id),
+			);
+			const sandboxes = new Map(desired.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			return (
 				desired.acceptedWorkOrders.every((workOrder) => workOrder.phase === "accepted") &&
 				hasCompleteExecutionOwnership({
-					workOrderIds: desired.acceptedWorkOrders.map((workOrder) => workOrder.id),
+					workOrderIds: [...workOrderIds],
 					sandboxes: desired.sandboxes,
 					agentRuns: desired.agentRuns,
 					placementAttempts: desired.placementAttempts,
 					executionEpochs: desired.executionEpochs,
+				}) &&
+				new Set(desired.workOrderLaunches.map((launch) => launch.workOrderId)).size ===
+					desired.workOrderLaunches.length &&
+				desired.workOrderLaunches.every((launch) => {
+					const sandbox = sandboxes.get(launch.sandboxId);
+					return (
+						workOrderIds.has(launch.workOrderId) &&
+						sandbox?.workOrderId === launch.workOrderId &&
+						sandbox.templateRevisionId === launch.configuredTemplateRevisionId
+					);
 				})
 			);
 		},
@@ -412,18 +503,33 @@ export class ObservedSnapshot extends Schema.TaggedClass<ObservedSnapshot>()("Ob
 	lastAcknowledgedSequence: NonNegativeInteger,
 	baseImages: Schema.Array(ObservedBaseImage),
 	sandboxExercises: Schema.Array(ObservedSandboxExerciseEvidence),
+	workOrderExecutions: Schema.Array(ObservedWorkOrderExecutionEvidence),
 }) {}
 
 const ObservedSnapshotEnvelope = ObservedSnapshot.check(
 	Schema.makeFilter(
-		(observed) =>
-			hasCompleteExecutionOwnership({
-				workOrderIds: observed.acceptedWorkOrderIds,
-				sandboxes: observed.sandboxes,
-				agentRuns: observed.agentRuns,
-				placementAttempts: observed.placementAttempts,
-				executionEpochs: observed.executionEpochs,
-			}),
+		(observed) => {
+			const workOrderIds = new Set(observed.acceptedWorkOrderIds);
+			const sandboxes = new Map(observed.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+			return (
+				hasCompleteExecutionOwnership({
+					workOrderIds: observed.acceptedWorkOrderIds,
+					sandboxes: observed.sandboxes,
+					agentRuns: observed.agentRuns,
+					placementAttempts: observed.placementAttempts,
+					executionEpochs: observed.executionEpochs,
+				}) &&
+				new Set(observed.workOrderExecutions.map((execution) => execution.workOrderId))
+					.size === observed.workOrderExecutions.length &&
+				observed.workOrderExecutions.every((execution) => {
+					const sandbox = sandboxes.get(execution.sandboxId);
+					return (
+						workOrderIds.has(execution.workOrderId) &&
+						sandbox?.workOrderId === execution.workOrderId
+					);
+				})
+			);
+		},
 		{ expected: "an ObservedSnapshot with a complete accepted execution-ownership graph" },
 	),
 );

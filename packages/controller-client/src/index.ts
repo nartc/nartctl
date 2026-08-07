@@ -1,4 +1,5 @@
 import {
+	AgentRun,
 	BaseImageBuildId,
 	BaseImageId,
 	BootId,
@@ -6,22 +7,31 @@ import {
 	EnvironmentRevision,
 	EnvironmentRevisionId,
 	EnvironmentVariant,
+	ExecutionEpoch,
+	GitCommit,
 	HostId,
 	IncarnationId,
 	NonEmptyString,
 	NonNegativeInteger,
+	PlacementAttempt,
 	Platform,
 	PositiveInteger,
+	Sandbox,
 	SandboxDesiredState,
 	SandboxId,
 	Sha256Digest,
 	TemplateRevisionId,
 	Timestamp,
+	WorkOrder,
+	type WorkOrderId,
 } from "@nartctl/domain";
 import {
 	HostRestartEvidence,
 	ObservedSandboxInventory,
+	ObservedWorkOrderExecution,
 	SandboxCommandObservation,
+	WorkOrderCommand,
+	WorkOrderLaunchIntent,
 } from "@nartctl/protocol";
 import { Effect, Schema } from "effect";
 
@@ -127,6 +137,44 @@ export class ControllerSandboxExercise extends Schema.Class<ControllerSandboxExe
 	updatedAt: Timestamp,
 }) {}
 
+export class StartWorkOrderRequest extends Schema.Class<StartWorkOrderRequest>(
+	"StartWorkOrderRequest",
+)({
+	baseImageBuildId: BaseImageBuildId,
+	instruction: NonEmptyString,
+	context: Schema.optionalKey(Schema.String),
+	repositorySshUrl: NonEmptyString,
+	baseCommit: GitCommit,
+	command: WorkOrderCommand,
+}) {}
+
+export class ControllerInitialPlacement extends Schema.Class<ControllerInitialPlacement>(
+	"ControllerInitialPlacement",
+)({
+	workOrder: WorkOrder,
+	agentRun: AgentRun,
+	attempt: PlacementAttempt,
+	sandbox: Sandbox,
+	initialEpoch: ExecutionEpoch,
+}) {}
+
+export class ControllerWorkOrderExecution extends Schema.Class<ControllerWorkOrderExecution>(
+	"ControllerWorkOrderExecution",
+)({
+	launch: WorkOrderLaunchIntent,
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	observation: Schema.optionalKey(ObservedWorkOrderExecution),
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+}) {}
+
+export class ControllerPlacedWorkOrder extends Schema.Class<ControllerPlacedWorkOrder>(
+	"ControllerPlacedWorkOrder",
+)({
+	placement: ControllerInitialPlacement,
+	execution: ControllerWorkOrderExecution,
+}) {}
+
 export class ControllerHostEnrollment extends Schema.Class<ControllerHostEnrollment>(
 	"ControllerHostEnrollment",
 )({
@@ -208,6 +256,12 @@ export interface ControllerClient {
 	readonly getSandboxExercise: (
 		exerciseId: typeof SandboxId.Type,
 	) => Effect.Effect<ControllerSandboxExercise, ControllerClientError>;
+	readonly startWorkOrder: (
+		input: StartWorkOrderRequest,
+	) => Effect.Effect<ControllerPlacedWorkOrder, ControllerClientError>;
+	readonly getWorkOrder: (
+		workOrderId: typeof WorkOrderId.Type,
+	) => Effect.Effect<ControllerPlacedWorkOrder, ControllerClientError>;
 	readonly getHostRecovery: (
 		hostName: typeof NonEmptyString.Type,
 	) => Effect.Effect<ControllerHostRecovery, ControllerClientError>;
@@ -348,6 +402,19 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			}),
 			"get-sandbox-exercise",
 		).pipe(Effect.flatMap(decodeResponse(ControllerSandboxExercise, "get-sandbox-exercise"))),
+	startWorkOrder: (input) =>
+		jsonPost(new URL("v1/work-orders", baseUrl), input, "start-work-order").pipe(
+			Effect.flatMap(decodeResponse(ControllerPlacedWorkOrder, "start-work-order")),
+		),
+	getWorkOrder: (workOrderId) =>
+		requestJson(
+			new Request(new URL(`v1/work-orders/${workOrderId}`, baseUrl), {
+				credentials: "omit",
+				headers: { Accept: "application/json" },
+				method: "GET",
+			}),
+			"get-work-order",
+		).pipe(Effect.flatMap(decodeResponse(ControllerPlacedWorkOrder, "get-work-order"))),
 	getHostRecovery: (hostName) =>
 		requestJson(
 			new Request(new URL(`v1/recovery/hosts/${encodeURIComponent(hostName)}`, baseUrl), {

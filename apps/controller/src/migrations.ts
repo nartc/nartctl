@@ -32,6 +32,7 @@ export const controllerMigrations = SqliteMigrator.fromRecord({
 	"16_placement_attempts": loadMigration("0016_placement_attempts"),
 	"17_execution_epochs": loadMigration("0017_execution_epochs"),
 	"18_placement_attempts_host_index": loadMigration("0018_placement_attempts_host_index"),
+	"19_work_order_launches": loadMigration("0019_work_order_launches"),
 });
 
 export const runControllerMigrations = SqliteMigrator.run({

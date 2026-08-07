@@ -781,16 +781,49 @@ stops the newly recovered VM. This is still not Sandbox readiness: Guest Init,
 protected inputs, workload and harness recovery, superseded-writer fencing, VMM
 adoption, and destructive recovery actions remain subsequent slices.
 
+The implementation order is now an explicit correctness gate: no further
+recovery slice lands until the system has one production WorkOrder path that
+submits through the loopback owner API/CLI, atomically places the ownership
+graph, sends an immutable launch intent with the qualified base-image identity,
+durably writes `accepted-work.json` before Host acknowledgement, boots and
+handshakes the Guest, executes a bounded reviewed workload, persists its result,
+and returns that result through the Controller. The initial workload is a
+credentialless infrastructure proof; repository checkout, protected inputs,
+Pi/HarnessSession, previews, follow-ups, and Git-facing owner tooling remain the
+next product slices. This gate is deliberately separate from
+`SandboxExercise`: the WorkOrder ID, attempt, epoch, fencing token, retained
+Sandbox disk, and terminal evidence all use the production ownership path.
+
+Protocol version 7 implements that gate. `POST /v1/work-orders` and
+`nartctl work submit <file>` accept a strict request containing a succeeded
+base-image build ID, repository identity, instruction/context, exact base
+commit, and one bounded reviewed Guest command. The Controller selects the
+enrolled and synchronized Host that owns the base image, then commits the
+WorkOrder, AgentRun, placement attempt, Sandbox, initial execution epoch, and
+immutable launch row atomically. Pending launch rows enter desired state;
+terminal Host evidence removes the launch from desire and remains readable via
+`GET /v1/work-orders/:id` and `nartctl work get <id>`.
+
+On the Host, the production WorkOrder execution service verifies the installed
+base image against the active release, reserves hard capacity, clones a
+standalone disk, writes the recovery runner envelope, and atomically publishes
+`accepted-work.json` before native VM creation. It validates the exact Guest
+identity, runs the bounded argv command, persists attempt/epoch/Sandbox terminal
+state plus `work-order-result.json`, and retains a successful Sandbox for the
+next slice. Result replay does not resolve the image, clone a disk, start a VM,
+or execute the command again. Command output is capped at 512 KiB so the full
+observed protocol message stays under the existing 1 MiB message bound.
+
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
 immutable; exact writes are idempotent; changed content must advance the
 per-Sandbox desired revision; and each accepted change advances the shared
 per-Host desired-state revision. The Host session reads that collection once
 after accepting observations, uses the same values for recovery planning, and
-sends them in the following `reconcile` message. There is intentionally no
-operator creation endpoint yet because WorkOrder placement does not exist; the
-table is the source-of-truth boundary that placement will write later. Empty
-desired state still causes Host-only state to be planned as
+sends them in the following `reconcile` message. Protocol version 7's narrow
+WorkOrder submission endpoint is now the first production writer for these
+placement and Sandbox records; there is still no independent arbitrary Sandbox
+creation endpoint. Empty desired state still causes Host-only state to be planned as
 `preserve-unrecognized`; Host-reported state is never promoted into Controller
 desire. Planning remains read-only except for the narrow, validated protocol-v6
 adoption of a known current attempt's one Host recovery successor.

@@ -13,7 +13,7 @@ type fakeBaseImages struct{}
 func (fakeBaseImages) Reconcile(_ context.Context, desired protocol.DesiredState) (protocol.ObservedSnapshot, error) {
 	if len(desired.SandboxExercises) != 0 || len(desired.AcceptedWorkOrders) != 0 ||
 		len(desired.Sandboxes) != 0 || len(desired.AgentRuns) != 0 ||
-		len(desired.PlacementAttempts) != 0 || len(desired.ExecutionEpochs) != 0 {
+		len(desired.PlacementAttempts) != 0 || len(desired.ExecutionEpochs) != 0 || len(desired.WorkOrderLaunches) != 0 {
 		panic("non-base-image desired state reached the base-image reconciler")
 	}
 	return protocol.ObservedSnapshot{
@@ -24,6 +24,7 @@ func (fakeBaseImages) Reconcile(_ context.Context, desired protocol.DesiredState
 		AgentRuns: []protocol.AgentRun{}, PlacementAttempts: []protocol.PlacementAttempt{},
 		ExecutionEpochs: []protocol.ExecutionEpoch{}, SandboxInventory: []protocol.ObservedSandboxInventory{},
 		BaseImages: []protocol.ObservedBaseImage{}, SandboxExercises: []protocol.ObservedSandboxExercise{},
+		WorkOrderExecutions: []protocol.ObservedWorkOrderExecution{},
 	}, nil
 }
 
@@ -45,6 +46,13 @@ func (inventory *fakeInventory) Collect(context.Context) ([]protocol.ObservedSan
 }
 
 type fakeWorkRecovery struct{ calls int }
+
+type fakeWorkExecutions struct{ calls int }
+
+func (executions *fakeWorkExecutions) Reconcile(_ context.Context, _ protocol.DesiredState) ([]protocol.ObservedWorkOrderExecution, error) {
+	executions.calls++
+	return []protocol.ObservedWorkOrderExecution{}, nil
+}
 
 func (recovery *fakeWorkRecovery) Reconcile(_ context.Context, desired protocol.DesiredState) (workrecovery.Observation, error) {
 	recovery.calls++
@@ -68,6 +76,7 @@ func TestReconcilerComposesSandboxExercisesIntoOneSnapshot(t *testing.T) {
 	exercises := &fakeExercises{}
 	inventory := &fakeInventory{}
 	recovery := &fakeWorkRecovery{}
+	executions := &fakeWorkExecutions{}
 	desired := protocol.DesiredState{
 		Mode: "reconcile",
 		AcceptedWorkOrders: []protocol.WorkOrder{{
@@ -81,7 +90,7 @@ func TestReconcilerComposesSandboxExercisesIntoOneSnapshot(t *testing.T) {
 	}
 	snapshot, err := (Reconciler{
 		BaseImages: fakeBaseImages{}, SandboxExercises: exercises, SandboxInventory: inventory,
-		WorkRecovery: recovery,
+		WorkRecovery: recovery, WorkExecutions: executions,
 	}).Reconcile(context.Background(), desired)
 	if err != nil {
 		t.Fatal(err)
@@ -103,13 +112,14 @@ func TestReconcilerInventoryModeCollectsEvidenceWithoutStartingAnExercise(t *tes
 	exercises := &fakeExercises{}
 	inventory := &fakeInventory{}
 	recovery := &fakeWorkRecovery{}
+	executions := &fakeWorkExecutions{}
 	desired := protocol.DesiredState{
 		Mode:             "inventory",
 		SandboxExercises: []protocol.SandboxExerciseIntent{},
 	}
 	snapshot, err := (Reconciler{
 		BaseImages: fakeBaseImages{}, SandboxExercises: exercises, SandboxInventory: inventory,
-		WorkRecovery: recovery,
+		WorkRecovery: recovery, WorkExecutions: executions,
 	}).Reconcile(context.Background(), desired)
 	if err != nil {
 		t.Fatal(err)

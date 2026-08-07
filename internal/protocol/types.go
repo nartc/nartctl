@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	Version                = 6
+	Version                = 7
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
@@ -178,6 +178,36 @@ type SandboxCommandObservation struct {
 	OutputTruncated bool                   `json:"outputTruncated"`
 }
 
+type WorkOrderCommand struct {
+	Argv             []string          `json:"argv"`
+	WorkingDirectory string            `json:"workingDirectory"`
+	Environment      map[string]string `json:"environment"`
+	TimeoutSeconds   uint64            `json:"timeoutSeconds"`
+	MaxOutputBytes   uint64            `json:"maxOutputBytes"`
+}
+
+type WorkOrderLaunchIntent struct {
+	WorkOrderID                  RandomID         `json:"workOrderId"`
+	SandboxID                    RandomID         `json:"sandboxId"`
+	BaseImageID                  string           `json:"baseImageId"`
+	DiskDigest                   Sha256Digest     `json:"diskDigest"`
+	Platform                     string           `json:"platform"`
+	PreparedImageRevision        RandomID         `json:"preparedImageRevision"`
+	ConfiguredTemplateRevisionID RandomID         `json:"configuredTemplateRevisionId"`
+	GuestVersion                 string           `json:"guestVersion"`
+	Resources                    ResourceRequest  `json:"resources"`
+	Command                      WorkOrderCommand `json:"command"`
+}
+
+type ObservedWorkOrderExecution struct {
+	WorkOrderID RandomID                   `json:"workOrderId"`
+	SandboxID   RandomID                   `json:"sandboxId"`
+	Status      string                     `json:"status"`
+	GuestBootID *RandomID                  `json:"guestBootId,omitempty"`
+	Command     *SandboxCommandObservation `json:"command,omitempty"`
+	Detail      string                     `json:"detail"`
+}
+
 type ObservedSandboxExercise struct {
 	ExerciseID       RandomID                   `json:"exerciseId"`
 	Status           string                     `json:"status"`
@@ -265,6 +295,7 @@ type DesiredState struct {
 	InputEnvelopeRefs  []string                `json:"inputEnvelopeRefs"`
 	BaseImageBuilds    []BaseImageBuildIntent  `json:"baseImageBuilds"`
 	SandboxExercises   []SandboxExerciseIntent `json:"sandboxExercises"`
+	WorkOrderLaunches  []WorkOrderLaunchIntent `json:"workOrderLaunches"`
 }
 
 func (DesiredState) messageTag() string { return "DesiredState" }
@@ -291,23 +322,24 @@ type HostRestartEvidence struct {
 }
 
 type ObservedSnapshot struct {
-	Tag                      string                     `json:"_tag"`
-	ProtocolVersion          int                        `json:"protocolVersion"`
-	HostID                   RandomID                   `json:"hostId"`
-	BootID                   RandomID                   `json:"bootId"`
-	RestartEvidence          HostRestartEvidence        `json:"restartEvidence"`
-	AcceptedWorkOrderIDs     []RandomID                 `json:"acceptedWorkOrderIds"`
-	Sandboxes                []Sandbox                  `json:"sandboxes"`
-	AgentRuns                []AgentRun                 `json:"agentRuns"`
-	PlacementAttempts        []PlacementAttempt         `json:"placementAttempts"`
-	ExecutionEpochs          []ExecutionEpoch           `json:"executionEpochs"`
-	SandboxInventory         []ObservedSandboxInventory `json:"sandboxInventory"`
-	FreeDiskBytes            uint64                     `json:"freeDiskBytes"`
-	FirstAvailableSequence   uint64                     `json:"firstAvailableSequence"`
-	LastProducedSequence     uint64                     `json:"lastProducedSequence"`
-	LastAcknowledgedSequence uint64                     `json:"lastAcknowledgedSequence"`
-	BaseImages               []ObservedBaseImage        `json:"baseImages"`
-	SandboxExercises         []ObservedSandboxExercise  `json:"sandboxExercises"`
+	Tag                      string                       `json:"_tag"`
+	ProtocolVersion          int                          `json:"protocolVersion"`
+	HostID                   RandomID                     `json:"hostId"`
+	BootID                   RandomID                     `json:"bootId"`
+	RestartEvidence          HostRestartEvidence          `json:"restartEvidence"`
+	AcceptedWorkOrderIDs     []RandomID                   `json:"acceptedWorkOrderIds"`
+	Sandboxes                []Sandbox                    `json:"sandboxes"`
+	AgentRuns                []AgentRun                   `json:"agentRuns"`
+	PlacementAttempts        []PlacementAttempt           `json:"placementAttempts"`
+	ExecutionEpochs          []ExecutionEpoch             `json:"executionEpochs"`
+	SandboxInventory         []ObservedSandboxInventory   `json:"sandboxInventory"`
+	FreeDiskBytes            uint64                       `json:"freeDiskBytes"`
+	FirstAvailableSequence   uint64                       `json:"firstAvailableSequence"`
+	LastProducedSequence     uint64                       `json:"lastProducedSequence"`
+	LastAcknowledgedSequence uint64                       `json:"lastAcknowledgedSequence"`
+	BaseImages               []ObservedBaseImage          `json:"baseImages"`
+	SandboxExercises         []ObservedSandboxExercise    `json:"sandboxExercises"`
+	WorkOrderExecutions      []ObservedWorkOrderExecution `json:"workOrderExecutions"`
 }
 
 func (ObservedSnapshot) messageTag() string { return "ObservedSnapshot" }
@@ -655,6 +687,9 @@ func validate(message Message) error {
 		if value.SandboxExercises == nil {
 			return errors.New("ObservedSnapshot sandboxExercises must be an array")
 		}
+		if value.WorkOrderExecutions == nil {
+			return errors.New("ObservedSnapshot workOrderExecutions must be an array")
+		}
 		seenSandboxes := make(map[RandomID]struct{}, len(value.SandboxInventory))
 		for _, inventory := range value.SandboxInventory {
 			if _, duplicate := seenSandboxes[inventory.SandboxID]; duplicate {
@@ -675,6 +710,9 @@ func validate(message Message) error {
 				return err
 			}
 		}
+		if err := validateObservedWorkOrderExecutions(value); err != nil {
+			return err
+		}
 		return validateSequences(
 			value.FirstAvailableSequence,
 			value.LastProducedSequence,
@@ -689,6 +727,9 @@ func validate(message Message) error {
 		}
 		if value.SandboxExercises == nil {
 			return errors.New("DesiredState sandboxExercises must be an array")
+		}
+		if value.WorkOrderLaunches == nil {
+			return errors.New("DesiredState workOrderLaunches must be an array")
 		}
 		if value.AcceptedWorkOrders == nil || value.Sandboxes == nil || value.AgentRuns == nil ||
 			value.PlacementAttempts == nil || value.ExecutionEpochs == nil {
@@ -726,10 +767,13 @@ func validate(message Message) error {
 				return err
 			}
 		}
+		if err := validateWorkOrderLaunches(value); err != nil {
+			return err
+		}
 		if value.Mode == "inventory" && (value.Revision != 0 || len(value.AcceptedWorkOrders) != 0 ||
 			len(value.Sandboxes) != 0 || len(value.AgentRuns) != 0 || len(value.PlacementAttempts) != 0 || len(value.ExecutionEpochs) != 0 ||
 			len(value.Cancellations) != 0 || len(value.InputEnvelopeRefs) != 0 ||
-			len(value.BaseImageBuilds) != 0 || len(value.SandboxExercises) != 0) {
+			len(value.BaseImageBuilds) != 0 || len(value.SandboxExercises) != 0 || len(value.WorkOrderLaunches) != 0) {
 			return errors.New("inventory DesiredState must use revision zero and contain no actionable intents")
 		}
 	case DialRequest:
@@ -979,7 +1023,128 @@ func validateObservedSandboxExercise(exercise ObservedSandboxExercise) error {
 	return nil
 }
 
+func validateWorkOrderLaunches(desired DesiredState) error {
+	workOrders := make(map[RandomID]struct{}, len(desired.AcceptedWorkOrders))
+	for _, workOrder := range desired.AcceptedWorkOrders {
+		workOrders[workOrder.ID] = struct{}{}
+	}
+	sandboxes := make(map[RandomID]Sandbox, len(desired.Sandboxes))
+	for _, sandbox := range desired.Sandboxes {
+		sandboxes[sandbox.ID] = sandbox
+	}
+	seen := make(map[RandomID]struct{}, len(desired.WorkOrderLaunches))
+	for _, launch := range desired.WorkOrderLaunches {
+		if _, duplicate := seen[launch.WorkOrderID]; duplicate {
+			return fmt.Errorf("DesiredState repeats WorkOrder launch %s", launch.WorkOrderID)
+		}
+		seen[launch.WorkOrderID] = struct{}{}
+		if _, accepted := workOrders[launch.WorkOrderID]; !accepted {
+			return fmt.Errorf("WorkOrder launch %s is not accepted", launch.WorkOrderID)
+		}
+		sandbox, present := sandboxes[launch.SandboxID]
+		if !present || sandbox.WorkOrderID != launch.WorkOrderID || sandbox.TemplateRevisionID != launch.ConfiguredTemplateRevisionID {
+			return fmt.Errorf("WorkOrder launch %s ownership identity is inconsistent", launch.WorkOrderID)
+		}
+		if !baseImageIDPattern.MatchString(launch.BaseImageID) || !releaseVersionPattern.MatchString(launch.GuestVersion) {
+			return fmt.Errorf("WorkOrder launch %s image identity is invalid", launch.WorkOrderID)
+		}
+		if launch.Platform != "linux-amd64-firecracker-v1" && launch.Platform != "darwin-arm64-vfkit-v1" {
+			return fmt.Errorf("WorkOrder launch %s platform is unsupported", launch.WorkOrderID)
+		}
+		if launch.Resources.VCPUs == 0 || launch.Resources.MemoryMiB == 0 || launch.Resources.DiskGiB == 0 {
+			return fmt.Errorf("WorkOrder launch %s resources must be positive", launch.WorkOrderID)
+		}
+		if err := validateWorkOrderCommand(launch.Command); err != nil {
+			return fmt.Errorf("WorkOrder launch %s command is invalid: %w", launch.WorkOrderID, err)
+		}
+	}
+	return nil
+}
+
+func validateWorkOrderCommand(command WorkOrderCommand) error {
+	if len(command.Argv) == 0 || len(command.Argv) > 256 {
+		return errors.New("argv must contain between 1 and 256 arguments")
+	}
+	for _, argument := range command.Argv {
+		if argument == "" || len(argument) > 16*1024 || strings.ContainsRune(argument, 0) {
+			return errors.New("argv contains an invalid argument")
+		}
+	}
+	if !strings.HasPrefix(command.WorkingDirectory, "/") || strings.ContainsRune(command.WorkingDirectory, 0) {
+		return errors.New("working directory must be an absolute NUL-free path")
+	}
+	if command.Environment == nil {
+		return errors.New("environment must be an object")
+	}
+	for name, value := range command.Environment {
+		if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {
+			return errors.New("environment contains an invalid name or value")
+		}
+	}
+	if command.TimeoutSeconds == 0 || command.TimeoutSeconds > MaxGuestCommandTimeoutSeconds ||
+		command.MaxOutputBytes == 0 || command.MaxOutputBytes > 512*1024 {
+		return errors.New("timeout or output bound is outside the supported range")
+	}
+	return nil
+}
+
+func validateObservedWorkOrderExecutions(observed ObservedSnapshot) error {
+	accepted := make(map[RandomID]struct{}, len(observed.AcceptedWorkOrderIDs))
+	for _, workOrderID := range observed.AcceptedWorkOrderIDs {
+		accepted[workOrderID] = struct{}{}
+	}
+	sandboxes := make(map[RandomID]Sandbox, len(observed.Sandboxes))
+	for _, sandbox := range observed.Sandboxes {
+		sandboxes[sandbox.ID] = sandbox
+	}
+	seen := make(map[RandomID]struct{}, len(observed.WorkOrderExecutions))
+	for _, execution := range observed.WorkOrderExecutions {
+		if _, duplicate := seen[execution.WorkOrderID]; duplicate {
+			return fmt.Errorf("ObservedSnapshot repeats WorkOrder execution %s", execution.WorkOrderID)
+		}
+		seen[execution.WorkOrderID] = struct{}{}
+		sandbox, present := sandboxes[execution.SandboxID]
+		if _, ok := accepted[execution.WorkOrderID]; !ok || !present || sandbox.WorkOrderID != execution.WorkOrderID {
+			return fmt.Errorf("observed WorkOrder execution %s ownership is inconsistent", execution.WorkOrderID)
+		}
+		if execution.Detail == "" || len(execution.Detail) > 4096 {
+			return fmt.Errorf("observed WorkOrder execution %s detail is invalid", execution.WorkOrderID)
+		}
+		switch execution.Status {
+		case "succeeded":
+			if execution.GuestBootID == nil || execution.Command == nil {
+				return errors.New("successful WorkOrder execution is missing Guest or command evidence")
+			}
+			if err := validateSandboxCommandObservation(*execution.Command); err != nil {
+				return fmt.Errorf("successful WorkOrder execution command is invalid: %w", err)
+			}
+		case "failed":
+			if execution.Command != nil {
+				if execution.GuestBootID == nil {
+					return errors.New("failed WorkOrder command evidence is missing its Guest boot ID")
+				}
+				if err := validateSandboxCommandObservationShape(*execution.Command); err != nil {
+					return fmt.Errorf("failed WorkOrder execution command is invalid: %w", err)
+				}
+			}
+		default:
+			return fmt.Errorf("unsupported WorkOrder execution status %q", execution.Status)
+		}
+	}
+	return nil
+}
+
 func validateSandboxCommandObservation(command SandboxCommandObservation) error {
+	if err := validateSandboxCommandObservationShape(command); err != nil {
+		return err
+	}
+	if command.ExitCode != 0 || command.TimedOut || command.OutputTruncated || command.Signal != "" {
+		return errors.New("Sandbox exercise command did not complete successfully")
+	}
+	return nil
+}
+
+func validateSandboxCommandObservationShape(command SandboxCommandObservation) error {
 	if command.Output == nil {
 		return errors.New("Sandbox command output must be an array")
 	}
@@ -991,9 +1156,6 @@ func validateSandboxCommandObservation(command SandboxCommandObservation) error 
 		if err != nil || len(decoded) == 0 || len(decoded) > MaxGuestCommandChunkBytes {
 			return errors.New("Sandbox command output is not nonempty bounded base64 data")
 		}
-	}
-	if command.ExitCode != 0 || command.TimedOut || command.OutputTruncated || command.Signal != "" {
-		return errors.New("Sandbox exercise command did not complete successfully")
 	}
 	return nil
 }

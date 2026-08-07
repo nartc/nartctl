@@ -27,20 +27,36 @@ type WorkRecoveryService interface {
 	Reconcile(context.Context, protocol.DesiredState) (workrecovery.Observation, error)
 }
 
+type WorkExecutionService interface {
+	Reconcile(context.Context, protocol.DesiredState) ([]protocol.ObservedWorkOrderExecution, error)
+}
+
 type Reconciler struct {
 	BaseImages       BaseImageReconciler
 	SandboxExercises SandboxExerciseService
 	SandboxInventory SandboxInventory
 	WorkRecovery     WorkRecoveryService
+	WorkExecutions   WorkExecutionService
 }
 
 func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.DesiredState) (protocol.ObservedSnapshot, error) {
-	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil || reconciler.SandboxInventory == nil || reconciler.WorkRecovery == nil {
+	if reconciler.BaseImages == nil || reconciler.SandboxExercises == nil || reconciler.SandboxInventory == nil ||
+		reconciler.WorkRecovery == nil || reconciler.WorkExecutions == nil {
 		return protocol.ObservedSnapshot{}, errors.New("Host reconciler dependencies are incomplete")
 	}
 	work, err := reconciler.WorkRecovery.Reconcile(ctx, desired)
 	if err != nil {
 		return protocol.ObservedSnapshot{}, fmt.Errorf("reconcile Host-accepted WorkOrders: %w", err)
+	}
+	executions, err := reconciler.WorkExecutions.Reconcile(ctx, desired)
+	if err != nil {
+		return protocol.ObservedSnapshot{}, fmt.Errorf("reconcile WorkOrder executions: %w", err)
+	}
+	if desired.Mode == "reconcile" && len(desired.WorkOrderLaunches) != 0 {
+		work, err = reconciler.WorkRecovery.Reconcile(ctx, desired)
+		if err != nil {
+			return protocol.ObservedSnapshot{}, fmt.Errorf("inspect launched WorkOrder ownership: %w", err)
+		}
 	}
 	baseDesired := desired
 	baseDesired.SandboxExercises = []protocol.SandboxExerciseIntent{}
@@ -49,6 +65,7 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 	baseDesired.AgentRuns = []protocol.AgentRun{}
 	baseDesired.PlacementAttempts = []protocol.PlacementAttempt{}
 	baseDesired.ExecutionEpochs = []protocol.ExecutionEpoch{}
+	baseDesired.WorkOrderLaunches = []protocol.WorkOrderLaunchIntent{}
 	snapshot, err := reconciler.BaseImages.Reconcile(ctx, baseDesired)
 	if err != nil {
 		return protocol.ObservedSnapshot{}, err
@@ -72,6 +89,7 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, desired protocol.Des
 	snapshot.AgentRuns = work.AgentRuns
 	snapshot.PlacementAttempts = work.PlacementAttempts
 	snapshot.ExecutionEpochs = work.ExecutionEpochs
+	snapshot.WorkOrderExecutions = executions
 	snapshot.SandboxInventory, err = reconciler.SandboxInventory.Collect(ctx)
 	if err != nil {
 		return protocol.ObservedSnapshot{}, fmt.Errorf("collect Host Sandbox inventory: %w", err)

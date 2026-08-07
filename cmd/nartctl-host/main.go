@@ -24,6 +24,7 @@ import (
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/runner/firecracker"
 	"github.com/nartc/nartctl/internal/sandboxexercise"
+	"github.com/nartc/nartctl/internal/workexecution"
 	"github.com/nartc/nartctl/internal/workrecovery"
 )
 
@@ -158,6 +159,23 @@ func runServe(arguments []string) error {
 		return fmt.Errorf("begin Host lifecycle: %w", err)
 	}
 	hello := host.NewHello(config, inventory, currentBuild(), bootID)
+	acceptanceStore := workrecovery.FileAcceptanceStore{
+		DataDirectory: config.Storage.DataDir, HostID: hello.HostID,
+	}
+	guestFactory := workrecovery.FirecrackerGuestListenerFactory{
+		StateDirectory: runtimeStateDirectory,
+	}
+	workExecutionService := &workexecution.Service{
+		HostID: hello.HostID, DataDirectory: config.Storage.DataDir,
+		KernelImagePath: filepath.Join(filepath.Dir(host.InstalledManifestPath), baseimage.InstalledKernelFileName),
+		Platform:        config.Platform,
+		Installed: workexecution.InstalledIdentity{
+			Version: currentBuild().Version, Commit: currentBuild().Commit, ProtocolVersion: protocol.Version,
+		},
+		Capacity: ledger, Images: workexecution.InstalledBaseImageResolver{DataDirectory: config.Storage.DataDir},
+		Disks: runner.FileImageDiskBackend{}, Runtime: nativeRuntime, Guests: guestFactory,
+		GuestSessions: guestSessions, Store: acceptanceStore,
+	}
 	sessionRunner := hostsession.Runner{
 		Client: hostsession.Client{
 			Config: hostsession.Config{
@@ -181,20 +199,17 @@ func runServe(arguments []string) error {
 			},
 			WorkRecovery: workrecovery.Service{
 				HostID: hello.HostID, BootID: hello.BootID,
-				Store: workrecovery.FileAcceptanceStore{
-					DataDirectory: config.Storage.DataDir, HostID: hello.HostID,
-				},
+				Store: acceptanceStore,
 				Envelopes: workrecovery.FileEnvelopeResolver{
 					DataDirectory: config.Storage.DataDir, Platform: config.Platform,
 					ProtocolVersion: protocol.Version,
 				},
-				Runtime: nativeRuntime,
-				Guests: workrecovery.FirecrackerGuestListenerFactory{
-					StateDirectory: runtimeStateDirectory,
-				},
+				Runtime:       nativeRuntime,
+				Guests:        guestFactory,
 				GuestSessions: guestSessions,
 				Logger:        slog.Default(),
 			},
+			WorkExecutions: workExecutionService,
 		},
 	}
 	if err := runServices(ctx, cancel, statusService, sessionRunner); err != nil {

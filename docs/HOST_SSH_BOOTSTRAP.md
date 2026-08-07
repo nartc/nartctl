@@ -1538,6 +1538,95 @@ candidate as production. Publish and verify an immutable nartctl release, then
 install the matching release assets and production configuration through the
 approved helper.
 
+### First production WorkOrder release order (protocol 7)
+
+The first WorkOrder must use one coherent release identity from Controller to
+Guest. Do not reuse an older prepared/base image after changing the Host or
+Guest protocol: the installed Host, loaded image builder, kernel, Guest binary,
+Environment revision, and generated base-image manifest must all name the same
+immutable release and commit.
+
+The release and live proof order is:
+
+1. Merge a green commit and publish the immutable minor release.
+2. Install that exact release on M5 and Tower. Installing M5 changes the stable
+   launchers but does not start a second Controller. Installing Tower may leave
+   it waiting while the old Controller still speaks the prior protocol.
+3. Stop the old Controller process and start the newly installed
+   `nartctl-controller` once. Confirm `/health` and Tower's authenticated
+   reconnect before submitting mutable work.
+4. Register the release-matching Environment revision, request a fresh base
+   image on Tower, and wait for `status: "succeeded"`.
+5. Submit one strict credentialless WorkOrder file using that successful build
+   ID. Poll the returned WorkOrder ID until its execution is terminal.
+6. On Tower, prove `accepted-work.json`, `runner.json`, the standalone disk,
+   and `work-order-result.json` are private durable files; prove one retained
+   Firecracker process belongs to the successful Sandbox. Re-read the same
+   WorkOrder after a Controller restart and require exact terminal replay rather
+   than a second command or VM launch.
+
+For the planned protocol-7 release, install and register the reviewed revision:
+
+```sh
+NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
+  mise run install:m5 -- v0.10.0
+
+NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
+  mise run install:host -- tower v0.10.0
+
+nartctl environment register \
+  /Users/nartc/code/github/nartc/nartctl/deploy/environments/debian-13-slim-v0.10.0.json
+
+nartctl image build \
+  --environment-revision-id a84ffcef-3680-4c68-af68-0ce388c5b2e6 \
+  --host tower \
+  --disk-gib 4 \
+  --vcpus 2 \
+  --memory-mib 2048
+
+nartctl image get <build-id>
+```
+
+Create the first request outside the repository so no runtime ID becomes
+tracked. Replace `<successful-build-id>` only after the fresh build succeeds:
+
+```sh
+first_work_request="$(mktemp /tmp/nartctl-first-work.XXXXXX.json)"
+
+jq -n \
+  --arg buildId '<successful-build-id>' \
+  --arg repositorySshUrl "$(git remote get-url origin)" \
+  --arg baseCommit "$(git rev-parse HEAD)" \
+  '{
+    baseImageBuildId: $buildId,
+    instruction: "Prove the first production WorkOrder path",
+    context: "Credentialless infrastructure proof before repository materialization and Pi",
+    repositorySshUrl: $repositorySshUrl,
+    baseCommit: $baseCommit,
+    command: {
+      argv: [
+        "/bin/sh",
+        "-c",
+        "printf \"nartctl-first-work-order\\n\" > /workspace/.nartctl-first-work-order && /usr/bin/sync -f /workspace/.nartctl-first-work-order && cat /workspace/.nartctl-first-work-order"
+      ],
+      workingDirectory: "/workspace",
+      environment: {},
+      timeoutSeconds: 30,
+      maxOutputBytes: 65536
+    }
+  }' > "$first_work_request"
+
+nartctl work submit "$first_work_request"
+nartctl work get <work-order-id>
+```
+
+Acceptance requires a `succeeded` execution, one Guest boot ID, exit code zero,
+no timeout or truncation, and stdout decoding to
+`nartctl-first-work-order\n`. This is the production WorkOrder ownership and VM
+path, but not yet a coding-agent run: repository materialization, Host SSH
+relay, Template Init/readiness, Pi/HarnessSession, previews, and follow-ups are
+the next slices.
+
 This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
 Fedora with SELinux enforcing. Some underlying conventions also exist on other
 Linux distributions, but they are not currently a tested or promised Host

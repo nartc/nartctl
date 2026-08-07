@@ -50,7 +50,13 @@ export const controllerAppLayer = (
 	);
 	const userApiServer = userApiServerLayer(config.userApi, controller.incarnationId).pipe(
 		Layer.provide(
-			Layer.mergeAll(enrollmentLayer, baseImageLayer, sandboxExerciseLayer, hostResyncLayer),
+			Layer.mergeAll(
+				enrollmentLayer,
+				baseImageLayer,
+				sandboxExerciseLayer,
+				hostResyncLayer,
+				workOrderLayer,
+			),
 		),
 	);
 	return Layer.merge(hostSessionServer, userApiServer);

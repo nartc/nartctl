@@ -167,6 +167,41 @@ it.effect("parses exact Sandbox exercise lookup", () =>
 	}),
 );
 
+it.effect("parses WorkOrder submission from a reviewed file", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"work",
+			"submit",
+			"deploy/work-orders/first.json",
+			"--controller",
+			"http://127.0.0.1:7440/",
+		]);
+
+		assert.strictEqual(command._tag, "StartWorkOrder");
+		if (command._tag !== "StartWorkOrder") {
+			return assert.fail("expected StartWorkOrder");
+		}
+		assert.strictEqual(command.filePath, "deploy/work-orders/first.json");
+		assert.strictEqual(command.controllerUrl.href, "http://127.0.0.1:7440/");
+	}),
+);
+
+it.effect("parses exact WorkOrder lookup", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"work",
+			"get",
+			"44444444-4444-4444-8444-444444444444",
+		]);
+
+		assert.strictEqual(command._tag, "GetWorkOrder");
+		if (command._tag !== "GetWorkOrder") {
+			return assert.fail("expected GetWorkOrder");
+		}
+		assert.strictEqual(command.workOrderId, "44444444-4444-4444-8444-444444444444");
+	}),
+);
+
 it.effect("parses read-only Host recovery inspection", () =>
 	Effect.gen(function* () {
 		const command = yield* parseCliArguments([

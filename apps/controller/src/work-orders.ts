@@ -2,19 +2,27 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
 	AgentRun,
+	BaseImageBuildId,
 	type BootId,
 	type DomainInvariantError,
 	ExecutionEpoch,
+	GitCommit,
 	type HostId,
 	NonEmptyString,
 	NonNegativeInteger,
 	PlacementAttempt,
 	Sandbox,
+	Timestamp,
 	validateAgentRunRelationships,
 	validateHostRecoveryEpoch,
 	WorkOrder,
 	WorkOrderId,
 } from "@nartctl/domain";
+import {
+	ObservedWorkOrderExecution,
+	WorkOrderCommand,
+	WorkOrderLaunchIntent,
+} from "@nartctl/protocol";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -26,6 +34,28 @@ export class InitialPlacement extends Schema.Class<InitialPlacement>("InitialPla
 	attempt: PlacementAttempt,
 	sandbox: Sandbox,
 	initialEpoch: ExecutionEpoch,
+}) {}
+
+export class StartWorkOrderInput extends Schema.Class<StartWorkOrderInput>("StartWorkOrderInput")({
+	baseImageBuildId: BaseImageBuildId,
+	instruction: NonEmptyString,
+	context: Schema.optionalKey(Schema.String),
+	repositorySshUrl: NonEmptyString,
+	baseCommit: GitCommit,
+	command: WorkOrderCommand,
+}) {}
+
+export class WorkOrderExecution extends Schema.Class<WorkOrderExecution>("WorkOrderExecution")({
+	launch: WorkOrderLaunchIntent,
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	observation: Schema.optionalKey(ObservedWorkOrderExecution),
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+}) {}
+
+export class PlacedWorkOrder extends Schema.Class<PlacedWorkOrder>("PlacedWorkOrder")({
+	placement: InitialPlacement,
+	execution: WorkOrderExecution,
 }) {}
 
 export class WorkOrderOwnershipNotFound extends Schema.TaggedErrorClass<WorkOrderOwnershipNotFound>()(
@@ -45,9 +75,17 @@ export class WorkOrderOwnershipStorageError extends Schema.TaggedErrorClass<Work
 
 const BodyRow = Schema.Struct({ body_json: Schema.String });
 const HostDesiredRevisionRow = Schema.Struct({ revision: NonNegativeInteger });
+const WorkOrderLaunchRow = Schema.Struct({
+	launch_json: NonEmptyString,
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	observation_json: Schema.NullOr(NonEmptyString),
+	created_at: Timestamp,
+	updated_at: Timestamp,
+});
 const decodeBodyRows = Schema.decodeUnknownEffect(Schema.Array(BodyRow));
 const decodeSandboxRows = Schema.decodeUnknownEffect(Schema.Array(SandboxRow));
 const decodeRevisionRows = Schema.decodeUnknownEffect(Schema.Array(HostDesiredRevisionRow));
+const decodeLaunchRows = Schema.decodeUnknownEffect(Schema.Array(WorkOrderLaunchRow));
 const storageError = (operation: string) => (cause: unknown) =>
 	WorkOrderOwnershipStorageError.make({ operation, cause });
 
@@ -88,6 +126,22 @@ const decodeEpoch = Effect.fn("WorkOrderStore.decodeEpoch")(function* (encoded: 
 		Effect.mapError(storageError("decode ExecutionEpoch body")),
 	);
 });
+
+const decodeLaunch = Effect.fn("WorkOrderStore.decodeLaunch")(function* (encoded: string) {
+	const value = yield* parseJson(encoded, "parse WorkOrder launch");
+	return yield* Schema.decodeUnknownEffect(WorkOrderLaunchIntent)(value).pipe(
+		Effect.mapError(storageError("decode WorkOrder launch")),
+	);
+});
+
+const decodeExecutionObservation = Effect.fn("WorkOrderStore.decodeExecutionObservation")(
+	function* (encoded: string) {
+		const value = yield* parseJson(encoded, "parse WorkOrder execution observation");
+		return yield* Schema.decodeUnknownEffect(ObservedWorkOrderExecution)(value).pipe(
+			Effect.mapError(storageError("decode WorkOrder execution observation")),
+		);
+	},
+);
 
 const decodeBodies = <A, E, R>(
 	rows: ReadonlyArray<typeof BodyRow.Type>,
@@ -147,12 +201,29 @@ const validateInitialPlacement = Effect.fn("WorkOrderStore.validateInitialPlacem
 	}
 });
 
+const validateLaunch = Effect.fn("WorkOrderStore.validateLaunch")(function* (
+	placement: InitialPlacement,
+	launch: WorkOrderLaunchIntent,
+) {
+	if (
+		launch.workOrderId !== placement.workOrder.id ||
+		launch.sandboxId !== placement.sandbox.id ||
+		launch.configuredTemplateRevisionId !== placement.workOrder.templateRevisionId ||
+		!placement.workOrder.platformConstraints.includes(launch.platform)
+	) {
+		return yield* WorkOrderOwnershipConflict.make({
+			detail: "WorkOrder launch identity does not match its initial placement",
+		});
+	}
+});
+
 export interface HostWorkOrderDesiredState {
 	readonly revision: number;
 	readonly workOrders: ReadonlyArray<WorkOrder>;
 	readonly agentRuns: ReadonlyArray<AgentRun>;
 	readonly placementAttempts: ReadonlyArray<PlacementAttempt>;
 	readonly executionEpochs: ReadonlyArray<ExecutionEpoch>;
+	readonly launches: ReadonlyArray<WorkOrderLaunchIntent>;
 }
 
 export interface HostWorkOrderObservation {
@@ -161,6 +232,7 @@ export interface HostWorkOrderObservation {
 	readonly agentRuns: ReadonlyArray<AgentRun>;
 	readonly placementAttempts: ReadonlyArray<PlacementAttempt>;
 	readonly executionEpochs: ReadonlyArray<ExecutionEpoch>;
+	readonly executions: ReadonlyArray<ObservedWorkOrderExecution>;
 }
 
 export class WorkOrderStore extends Context.Service<
@@ -168,6 +240,8 @@ export class WorkOrderStore extends Context.Service<
 	{
 		readonly commitInitialPlacement: (
 			placement: InitialPlacement,
+			launch?: WorkOrderLaunchIntent,
+			now?: typeof Timestamp.Type,
 		) => Effect.Effect<
 			InitialPlacement,
 			WorkOrderOwnershipConflict | WorkOrderOwnershipStorageError
@@ -178,6 +252,12 @@ export class WorkOrderStore extends Context.Service<
 			InitialPlacement,
 			WorkOrderOwnershipNotFound | WorkOrderOwnershipStorageError
 		>;
+		readonly getPlacedWorkOrder: (
+			workOrderId: typeof WorkOrderId.Type,
+		) => Effect.Effect<
+			PlacedWorkOrder,
+			WorkOrderOwnershipNotFound | WorkOrderOwnershipStorageError
+		>;
 		readonly desiredForHost: (
 			hostId: typeof HostId.Type,
 		) => Effect.Effect<HostWorkOrderDesiredState, WorkOrderOwnershipStorageError>;
@@ -185,6 +265,7 @@ export class WorkOrderStore extends Context.Service<
 			hostId: typeof HostId.Type,
 			bootId: typeof BootId.Type,
 			observation: HostWorkOrderObservation,
+			now?: typeof Timestamp.Type,
 		) => Effect.Effect<void, WorkOrderOwnershipConflict | WorkOrderOwnershipStorageError>;
 	}
 >()("@nartctl/controller/WorkOrderStore") {}
@@ -271,6 +352,41 @@ export const WorkOrderStoreLive = Layer.effect(
 			});
 		});
 
+		const getExecution = Effect.fn("WorkOrderStore.getExecution")(function* (
+			workOrderId: typeof WorkOrderId.Type,
+		) {
+			const rows = yield* sql<typeof WorkOrderLaunchRow.Type>`
+				SELECT launch_json, status, observation_json, created_at, updated_at
+				FROM work_order_launches
+				WHERE work_order_id = ${workOrderId}
+			`.pipe(Effect.mapError(storageError("find WorkOrder launch")));
+			const decoded = yield* decodeLaunchRows(rows).pipe(
+				Effect.mapError(storageError("decode WorkOrder launch row")),
+			);
+			const row = decoded[0];
+			if (row === undefined) {
+				return yield* WorkOrderOwnershipNotFound.make({ workOrderId });
+			}
+			return WorkOrderExecution.make({
+				launch: yield* decodeLaunch(row.launch_json),
+				status: row.status,
+				...(row.observation_json === null
+					? {}
+					: { observation: yield* decodeExecutionObservation(row.observation_json) }),
+				createdAt: row.created_at,
+				updatedAt: row.updated_at,
+			});
+		});
+
+		const getPlacedWorkOrder = Effect.fn("WorkOrderStore.getPlacedWorkOrder")(function* (
+			workOrderId: typeof WorkOrderId.Type,
+		) {
+			return PlacedWorkOrder.make({
+				placement: yield* getInitialPlacement(workOrderId),
+				execution: yield* getExecution(workOrderId),
+			});
+		});
+
 		const epochsForWorkOrder = Effect.fn("WorkOrderStore.epochsForWorkOrder")(function* (
 			workOrderId: typeof WorkOrderId.Type,
 		) {
@@ -290,8 +406,14 @@ export const WorkOrderStoreLive = Layer.effect(
 
 		return {
 			commitInitialPlacement: Effect.fn("WorkOrderStore.commitInitialPlacement")(
-				function* (placement) {
+				function* (placement, launch, now) {
 					yield* validateInitialPlacement(placement);
+					if ((launch === undefined) !== (now === undefined)) {
+						return yield* WorkOrderOwnershipConflict.make({
+							detail: "Initial placement launch and timestamp must be supplied together",
+						});
+					}
+					if (launch !== undefined) yield* validateLaunch(placement, launch);
 					return yield* sql
 						.withTransaction(
 							Effect.gen(function* () {
@@ -303,7 +425,20 @@ export const WorkOrderStoreLive = Layer.effect(
 									),
 								);
 								if (existing !== undefined) {
-									if (isDeepStrictEqual(existing, placement)) return existing;
+									if (isDeepStrictEqual(existing, placement)) {
+										if (launch === undefined) return existing;
+										const execution = yield* getExecution(
+											placement.workOrder.id,
+										).pipe(
+											Effect.catchTag("WorkOrderOwnershipNotFound", () =>
+												WorkOrderOwnershipConflict.make({
+													detail: `WorkOrder ${placement.workOrder.id} has no immutable launch`,
+												}),
+											),
+										);
+										if (isDeepStrictEqual(execution.launch, launch))
+											return existing;
+									}
 									return yield* WorkOrderOwnershipConflict.make({
 										detail: `WorkOrder ${placement.workOrder.id} ownership cannot change during initial placement`,
 									});
@@ -345,6 +480,19 @@ export const WorkOrderStoreLive = Layer.effect(
 									${placement.sandbox.guestBootId ?? null}
 								)
 							`.pipe(Effect.mapError(storageError("create Sandbox")));
+								if (launch !== undefined && now !== undefined) {
+									yield* sql`
+										INSERT INTO work_order_launches (
+											work_order_id, host_id, sandbox_id, launch_json, status,
+											created_at, updated_at
+										) VALUES (
+											${placement.workOrder.id}, ${placement.attempt.hostId}, ${placement.sandbox.id},
+											${JSON.stringify(launch)}, 'pending', ${now}, ${now}
+										)
+									`.pipe(
+										Effect.mapError(storageError("create WorkOrder launch")),
+									);
+								}
 								yield* sql`
 								INSERT INTO host_desired_revisions (host_id, revision)
 								VALUES (${placement.attempt.hostId}, 1)
@@ -368,9 +516,10 @@ export const WorkOrderStoreLive = Layer.effect(
 			),
 
 			getInitialPlacement,
+			getPlacedWorkOrder,
 
 			observeHostOwnership: Effect.fn("WorkOrderStore.observeHostOwnership")(
-				function* (hostId, bootId, observation) {
+				function* (hostId, bootId, observation, now) {
 					if (observation.acceptedWorkOrderIds.length === 0) return;
 					yield* sql
 						.withTransaction(
@@ -565,6 +714,60 @@ export const WorkOrderStoreLive = Layer.effect(
 										);
 									}
 								}
+								for (const execution of observation.executions) {
+									if (now === undefined) {
+										return yield* WorkOrderOwnershipConflict.make({
+											detail: "WorkOrder execution observation requires a Controller timestamp",
+										});
+									}
+									const placed = yield* getPlacedWorkOrder(
+										execution.workOrderId,
+									).pipe(
+										Effect.catchTag("WorkOrderOwnershipNotFound", () =>
+											WorkOrderOwnershipConflict.make({
+												detail: `Host ${hostId} reported unknown WorkOrder execution ${execution.workOrderId}`,
+											}),
+										),
+									);
+									if (
+										placed.placement.attempt.hostId !== hostId ||
+										placed.placement.sandbox.id !== execution.sandboxId
+									) {
+										return yield* WorkOrderOwnershipConflict.make({
+											detail: `Host ${hostId} reported WorkOrder execution with mismatched ownership`,
+										});
+									}
+									if (placed.execution.status !== "pending") {
+										if (
+											!isDeepStrictEqual(
+												placed.execution.observation,
+												execution,
+											)
+										) {
+											return yield* WorkOrderOwnershipConflict.make({
+												detail: `Host ${hostId} changed completed WorkOrder execution ${execution.workOrderId}`,
+											});
+										}
+										continue;
+									}
+									yield* sql`
+										UPDATE work_order_launches
+										SET status = ${execution.status}, observation_json = ${JSON.stringify(execution)},
+											updated_at = ${now}
+										WHERE work_order_id = ${execution.workOrderId}
+									`.pipe(
+										Effect.mapError(storageError("record WorkOrder execution")),
+									);
+									yield* sql`
+										INSERT INTO host_desired_revisions (host_id, revision)
+										VALUES (${hostId}, 1)
+										ON CONFLICT(host_id) DO UPDATE SET revision = revision + 1
+									`.pipe(
+										Effect.mapError(
+											storageError("advance completed WorkOrder revision"),
+										),
+									);
+								}
 							}),
 						)
 						.pipe(
@@ -610,6 +813,12 @@ export const WorkOrderStoreLive = Layer.effect(
 					WHERE placement_attempts.host_id = ${hostId}
 					ORDER BY placement_attempts.attempt_ordinal, execution_epochs.epoch_ordinal
 				`.pipe(Effect.mapError(storageError("read Host ExecutionEpochs")));
+				const launchRows = yield* sql<typeof WorkOrderLaunchRow.Type>`
+					SELECT launch_json, status, observation_json, created_at, updated_at
+					FROM work_order_launches
+					WHERE host_id = ${hostId} AND status = 'pending'
+					ORDER BY work_order_id
+				`.pipe(Effect.mapError(storageError("read Host WorkOrder launches")));
 				const revisions = yield* decodeRevisionRows(revisionRows).pipe(
 					Effect.mapError(storageError("decode Host desired-state revision")),
 				);
@@ -625,12 +834,18 @@ export const WorkOrderStoreLive = Layer.effect(
 				const decodedEpochRows = yield* decodeBodyRows(epochRows).pipe(
 					Effect.mapError(storageError("decode Host ExecutionEpoch rows")),
 				);
+				const decodedLaunchRows = yield* decodeLaunchRows(launchRows).pipe(
+					Effect.mapError(storageError("decode Host WorkOrder launch rows")),
+				);
 				return {
 					revision: revisions[0]?.revision ?? 0,
 					workOrders: yield* decodeBodies(decodedWorkOrderRows, decodeWorkOrder),
 					agentRuns: yield* decodeBodies(decodedAgentRows, decodeAgentRun),
 					placementAttempts: yield* decodeBodies(decodedAttemptRows, decodeAttempt),
 					executionEpochs: yield* decodeBodies(decodedEpochRows, decodeEpoch),
+					launches: yield* Effect.forEach(decodedLaunchRows, (row) =>
+						decodeLaunch(row.launch_json),
+					),
 				};
 			}),
 		};

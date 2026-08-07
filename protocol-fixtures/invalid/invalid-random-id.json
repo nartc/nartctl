@@ -1,6 +1,6 @@
 {
 	"_tag": "DialRequest",
-	"protocolVersion": 6,
+	"protocolVersion": 7,
 	"sandboxId": "sandbox-1",
 	"approvedService": "preview",
 	"port": 4204,

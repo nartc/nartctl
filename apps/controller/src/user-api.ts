@@ -3,14 +3,26 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import {
+	AgentRun,
+	AgentRunId,
+	AttemptId,
 	BaseImageBuildId,
+	BaseImageId,
 	EnvironmentRevision,
+	ExecutionEpoch,
+	ExecutionEpochId,
+	FencingToken,
 	type IncarnationId,
 	NonEmptyString,
+	PlacementAttempt,
+	Sandbox,
 	SandboxId,
 	TemplateRevisionId,
 	Timestamp,
+	WorkOrder,
+	WorkOrderId,
 } from "@nartctl/domain";
+import { WorkOrderLaunchIntent } from "@nartctl/protocol";
 import { Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import {
@@ -31,6 +43,12 @@ import {
 	SandboxExerciseStore,
 	StartSandboxExerciseInput,
 } from "./sandbox-exercises.js";
+import {
+	InitialPlacement,
+	PlacedWorkOrder,
+	StartWorkOrderInput,
+	WorkOrderStore,
+} from "./work-orders.js";
 
 export interface UserApiServerConfig {
 	readonly bindAddress: "127.0.0.1";
@@ -55,11 +73,18 @@ const encodeEnvironment = HttpServerResponse.schemaJson(EnvironmentRevision);
 const encodeBaseImageBuild = HttpServerResponse.schemaJson(BaseImageBuild);
 const encodeSandboxExercise = HttpServerResponse.schemaJson(SandboxExercise);
 const encodeHostRecovery = HttpServerResponse.schemaJson(HostRecoveryResponse);
+const encodePlacedWorkOrder = HttpServerResponse.schemaJson(PlacedWorkOrder);
 const encodeError = HttpServerResponse.schemaJson(UserApiErrorResponse);
 const decodeTimestamp = Schema.decodeUnknownEffect(Timestamp);
 const decodeBaseImageBuildId = Schema.decodeUnknownEffect(BaseImageBuildId);
 const decodeSandboxId = Schema.decodeUnknownEffect(SandboxId);
 const decodeTemplateRevisionId = Schema.decodeUnknownEffect(TemplateRevisionId);
+const decodeBaseImageId = Schema.decodeUnknownEffect(BaseImageId);
+const decodeWorkOrderId = Schema.decodeUnknownEffect(WorkOrderId);
+const decodeAgentRunId = Schema.decodeUnknownEffect(AgentRunId);
+const decodeAttemptId = Schema.decodeUnknownEffect(AttemptId);
+const decodeExecutionEpochId = Schema.decodeUnknownEffect(ExecutionEpochId);
+const decodeFencingToken = Schema.decodeUnknownEffect(FencingToken);
 
 const errorResponse = (status: number, error: string) =>
 	encodeError(UserApiErrorResponse.make({ error }), { status });
@@ -217,6 +242,154 @@ const getSandboxExercise = Effect.gen(function* () {
 	),
 );
 
+const startWorkOrder = Effect.gen(function* () {
+	const input = yield* HttpServerRequest.schemaBodyJson(StartWorkOrderInput, {
+		onExcessProperty: "error",
+	});
+	const images = yield* BaseImageStore;
+	const build = yield* images.getBuild(input.baseImageBuildId);
+	if (
+		build.status !== "succeeded" ||
+		build.baseImageId === undefined ||
+		build.diskDigest === undefined
+	) {
+		return yield* errorResponse(409, "Base-image build is not ready");
+	}
+	const enrollments = yield* HostEnrollmentStore;
+	const host = yield* enrollments.get(build.hostId);
+	if (host.enrollmentState !== "enrolled") {
+		return yield* errorResponse(409, "Selected Host is not enrolled");
+	}
+	const resyncs = yield* HostResyncStore;
+	const resync = yield* resyncs.get(host.hostId);
+	if (resync.status !== "synchronized") {
+		return yield* errorResponse(409, "Selected Host has not completed synchronization");
+	}
+	const workOrderId = yield* decodeWorkOrderId(randomUUID());
+	const agentRunId = yield* decodeAgentRunId(randomUUID());
+	const attemptId = yield* decodeAttemptId(randomUUID());
+	const sandboxId = yield* decodeSandboxId(randomUUID());
+	const epochId = yield* decodeExecutionEpochId(randomUUID());
+	const fencingToken = yield* decodeFencingToken(randomUUID());
+	const templateRevisionId = yield* decodeTemplateRevisionId(randomUUID());
+	const baseImageId = yield* decodeBaseImageId(build.baseImageId);
+	const now = yield* Clock.currentTimeMillis;
+	const timestamp = yield* decodeTimestamp(new Date(now).toISOString());
+	const workOrder = WorkOrder.make({
+		id: workOrderId,
+		createdAt: timestamp,
+		instruction: input.instruction,
+		...(input.context === undefined ? {} : { context: input.context }),
+		repositorySshUrl: input.repositorySshUrl,
+		baseCommit: input.baseCommit,
+		templateRevisionId,
+		platformConstraints: [host.platform],
+		preferredHostId: host.hostId,
+		runtimeOverrides: {},
+		recoveryPolicy: "continue-existing",
+		requestedPreviewPorts: [],
+		retentionHours: 24,
+		phase: "accepted",
+		pinned: false,
+	});
+	const placement = InitialPlacement.make({
+		workOrder,
+		agentRun: AgentRun.make({ id: agentRunId, workOrderId, attemptIds: [attemptId] }),
+		attempt: PlacementAttempt.make({
+			id: attemptId,
+			agentRunId,
+			hostId: host.hostId,
+			sandboxId,
+			startedAt: timestamp,
+			state: "pending",
+			epochIds: [epochId],
+		}),
+		sandbox: Sandbox.make({
+			id: sandboxId,
+			workOrderId,
+			hostId: host.hostId,
+			templateRevisionId,
+			desiredState: "running",
+			desiredRevision: 1,
+			observedLifecycle: "queued",
+			currentAttemptId: attemptId,
+			currentEpochId: epochId,
+		}),
+		initialEpoch: ExecutionEpoch.make({
+			id: epochId,
+			attemptId,
+			mintedBy: "controller",
+			fencingToken,
+			hostBootId: resync.currentBootId,
+			startedAt: timestamp,
+			state: "pending",
+		}),
+	});
+	const launch = WorkOrderLaunchIntent.make({
+		workOrderId,
+		sandboxId,
+		baseImageId,
+		diskDigest: build.diskDigest,
+		platform: build.platform,
+		preparedImageRevision: build.environmentRevisionId,
+		configuredTemplateRevisionId: templateRevisionId,
+		guestVersion: build.guestVersion,
+		resources: build.resources,
+		command: input.command,
+	});
+	const workOrders = yield* WorkOrderStore;
+	yield* workOrders.commitInitialPlacement(placement, launch, timestamp);
+	return yield* encodePlacedWorkOrder(yield* workOrders.getPlacedWorkOrder(workOrderId), {
+		status: 202,
+	});
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "request body is invalid")),
+	Effect.catchTag("HttpServerError", () => errorResponse(400, "request body is invalid")),
+	Effect.catchTag("BaseImageBuildNotFound", () =>
+		errorResponse(404, "Base-image build was not found"),
+	),
+	Effect.catchTag("HostEnrollmentNotFound", () => errorResponse(404, "Host was not found")),
+	Effect.catchTag("HostResyncNotFound", () =>
+		errorResponse(409, "Host has no synchronized state"),
+	),
+	Effect.catchTag("WorkOrderOwnershipConflict", (error) => errorResponse(409, error.detail)),
+	Effect.catchTag("BaseImageStorageError", () => errorResponse(500, "Base-image storage failed")),
+	Effect.catchTag("HostEnrollmentStorageError", () => errorResponse(500, "Host storage failed")),
+	Effect.catchTag("HostResyncStorageError", () =>
+		errorResponse(500, "Host synchronization storage failed"),
+	),
+	Effect.catchTag("WorkOrderOwnershipStorageError", () =>
+		errorResponse(500, "WorkOrder storage failed"),
+	),
+	Effect.catchTag("WorkOrderOwnershipNotFound", () =>
+		errorResponse(500, "Placed WorkOrder was not found"),
+	),
+);
+
+const getWorkOrder = Effect.gen(function* () {
+	const parameters = yield* HttpRouter.schemaPathParams(
+		Schema.Struct({ workOrderId: WorkOrderId }),
+		{
+			onExcessProperty: "error",
+		},
+	);
+	const workOrders = yield* WorkOrderStore;
+	return yield* encodePlacedWorkOrder(
+		yield* workOrders.getPlacedWorkOrder(parameters.workOrderId),
+		{
+			status: 200,
+		},
+	);
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "WorkOrder ID is invalid")),
+	Effect.catchTag("WorkOrderOwnershipNotFound", () =>
+		errorResponse(404, "WorkOrder was not found"),
+	),
+	Effect.catchTag("WorkOrderOwnershipStorageError", () =>
+		errorResponse(500, "WorkOrder storage failed"),
+	),
+);
+
 const getHostRecovery = Effect.gen(function* () {
 	const parameters = yield* HttpRouter.schemaPathParams(
 		Schema.Struct({ hostName: NonEmptyString }),
@@ -255,6 +428,8 @@ export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 		HttpRouter.add("GET", "/v1/base-images/builds/:buildId", getBaseImageBuild),
 		HttpRouter.add("POST", "/v1/sandbox-exercises", startSandboxExercise),
 		HttpRouter.add("GET", "/v1/sandbox-exercises/:exerciseId", getSandboxExercise),
+		HttpRouter.add("POST", "/v1/work-orders", startWorkOrder),
+		HttpRouter.add("GET", "/v1/work-orders/:workOrderId", getWorkOrder),
 		HttpRouter.add("GET", "/v1/recovery/hosts/:hostName", getHostRecovery),
 	);
 

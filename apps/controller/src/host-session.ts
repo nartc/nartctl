@@ -15,6 +15,7 @@ import {
 	type HostHello,
 	type ObservedSnapshot,
 	PROTOCOL_VERSION,
+	type WorkOrderLaunchIntent,
 } from "@nartctl/protocol";
 import { Clock, Effect, Option, Ref, Schema } from "effect";
 import type * as Socket from "effect/unstable/socket/Socket";
@@ -121,6 +122,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 						inputEnvelopeRefs: [],
 						baseImageBuilds: [],
 						sandboxExercises: [],
+						workOrderLaunches: [],
 					}),
 				),
 			);
@@ -137,6 +139,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				readonly agentRuns: ReadonlyArray<AgentRun>;
 				readonly placementAttempts: ReadonlyArray<PlacementAttempt>;
 				readonly executionEpochs: ReadonlyArray<ExecutionEpoch>;
+				readonly launches: ReadonlyArray<WorkOrderLaunchIntent>;
 			},
 		) {
 			const desired = yield* images.desiredForHost(host.hostId);
@@ -160,6 +163,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 				inputEnvelopeRefs: [],
 				baseImageBuilds: desired.builds,
 				sandboxExercises: exercises.exercises,
+				workOrderLaunches: workOrderDesired.launches,
 			});
 			yield* write(JSON.stringify(message));
 		});
@@ -205,13 +209,19 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 					});
 				}
 				const timestamp = yield* currentTimestamp();
-				yield* workOrders.observeHostOwnership(snapshot.hostId, snapshot.bootId, {
-					acceptedWorkOrderIds: snapshot.acceptedWorkOrderIds,
-					sandboxes: snapshot.sandboxes,
-					agentRuns: snapshot.agentRuns,
-					placementAttempts: snapshot.placementAttempts,
-					executionEpochs: snapshot.executionEpochs,
-				});
+				yield* workOrders.observeHostOwnership(
+					snapshot.hostId,
+					snapshot.bootId,
+					{
+						acceptedWorkOrderIds: snapshot.acceptedWorkOrderIds,
+						sandboxes: snapshot.sandboxes,
+						agentRuns: snapshot.agentRuns,
+						placementAttempts: snapshot.placementAttempts,
+						executionEpochs: snapshot.executionEpochs,
+						executions: snapshot.workOrderExecutions,
+					},
+					timestamp,
+				);
 				yield* images.observe(snapshot.hostId, snapshot.baseImages, timestamp);
 				yield* sandboxExercises.observe(
 					snapshot.hostId,

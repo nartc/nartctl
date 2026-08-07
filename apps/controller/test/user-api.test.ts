@@ -3,11 +3,21 @@ import { createServer } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
-import { BootId, IncarnationId, Timestamp } from "@nartctl/domain";
-import { HostRestartEvidence, ObservedSandboxInventory } from "@nartctl/protocol";
+import { BaseImageBuildId, BootId, IncarnationId, Timestamp } from "@nartctl/domain";
+import {
+	HostRestartEvidence,
+	ObservedBaseImage,
+	ObservedSandboxInventory,
+} from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/unstable/http";
-import { BaseImageBuild, BaseImageStoreLive } from "../src/base-images.js";
+import {
+	BaseImageBuild,
+	BaseImageStore,
+	BaseImageStoreLive,
+	RegisterEnvironmentRevisionInput,
+	StartBaseImageBuildInput,
+} from "../src/base-images.js";
 import {
 	EnrollHostInput,
 	HostEnrollmentStore,
@@ -17,6 +27,7 @@ import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
 import { HostRecoveryResponse, userApiRoutes } from "../src/user-api.js";
+import { PlacedWorkOrder, WorkOrderStoreLive } from "../src/work-orders.js";
 
 const incarnationId = Schema.decodeUnknownSync(IncarnationId)(
 	"99999999-9999-4999-8999-999999999999",
@@ -30,6 +41,7 @@ const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
 const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
+const workOrderLayer = WorkOrderStoreLive.pipe(Layer.provide(dataLayer));
 const serverLayer = NodeHttpServer.layer(createServer, {
 	host: "127.0.0.1",
 	port: 0,
@@ -40,6 +52,7 @@ const dependencies = Layer.mergeAll(
 	baseImageLayer,
 	sandboxExerciseLayer,
 	hostResyncLayer,
+	workOrderLayer,
 );
 const testLayer = HttpRouter.serve(userApiRoutes(incarnationId), {
 	disableLogger: true,
@@ -268,6 +281,126 @@ layer(testLayer)("Controller user API", (it) => {
 				decoded.resync.recoveryPlans[0]?.disposition,
 				"preserve-unrecognized",
 			);
+		}),
+	);
+
+	it.effect("places an immutable WorkOrder on the synchronized base-image Host", () =>
+		Effect.gen(function* () {
+			const server = yield* HttpServer.HttpServer;
+			if (server.address._tag !== "TcpAddress") {
+				return assert.fail("expected TCP test server");
+			}
+			const port = server.address.port;
+			const now = Schema.decodeUnknownSync(Timestamp)("2026-08-07T22:00:00Z");
+			const hostBootId = Schema.decodeUnknownSync(BootId)(
+				"88888888-8888-4888-8888-888888888888",
+			);
+			const enrollments = yield* HostEnrollmentStore;
+			const host = yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId: "81818181-8181-4181-8181-818181818181",
+					name: "work-host",
+					tailscaleNodeId: "workHost111CNTRL",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				now,
+			);
+			const images = yield* BaseImageStore;
+			const environment = yield* images.registerEnvironment(
+				Schema.decodeUnknownSync(RegisterEnvironmentRevisionInput)({
+					environmentId: "82828282-8282-4282-8282-828282828282",
+					revisionId: "83838383-8383-4383-8383-838383838383",
+					revision: 1,
+					name: "work-debian",
+					variants: [
+						{
+							platform: "linux-amd64-firecracker-v1",
+							baseImageSource: "docker.io/library/debian",
+							baseImageDigest: `sha256:${"a".repeat(64)}`,
+							guestVersion: "v0.9.0",
+							preparation: [],
+						},
+					],
+				}),
+				now,
+			);
+			const build = yield* images.startBuild(
+				Schema.decodeUnknownSync(StartBaseImageBuildInput)({
+					environmentRevisionId: environment.revisionId,
+					hostName: host.name,
+					diskGiB: 4,
+					vcpus: 2,
+					memoryMiB: 2048,
+				}),
+				host,
+				Schema.decodeUnknownSync(BaseImageBuildId)("84848484-8484-4484-8484-848484848484"),
+				now,
+			);
+			yield* images.observe(
+				host.hostId,
+				[
+					Schema.decodeUnknownSync(ObservedBaseImage)({
+						buildId: build.buildId,
+						environmentRevisionId: environment.revisionId,
+						status: "succeeded",
+						baseImageId: "c".repeat(64),
+						diskDigest: `sha256:${"d".repeat(64)}`,
+						cached: false,
+						detail: "base image published",
+					}),
+				],
+				now,
+			);
+			const resyncs = yield* HostResyncStore;
+			yield* resyncs.begin(host.hostId, hostBootId, incarnationId, now);
+			yield* resyncs.complete(
+				host.hostId,
+				hostBootId,
+				incarnationId,
+				HostRestartEvidence.make({ classification: "unknown" }),
+				[],
+				[],
+				now,
+			);
+
+			const response = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/work-orders`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						baseImageBuildId: build.buildId,
+						instruction: "Prove the first WorkOrder path",
+						repositorySshUrl: "git@github.com:nartc/nartctl.git",
+						baseCommit: "0123456789abcdef0123456789abcdef01234567",
+						command: {
+							argv: ["/bin/sh", "-c", "printf nartctl-work-order"],
+							workingDirectory: "/workspace",
+							environment: {},
+							timeoutSeconds: 30,
+							maxOutputBytes: 65536,
+						},
+					}),
+				}),
+			);
+			assert.strictEqual(response.status, 202);
+			const placed = yield* Schema.decodeUnknownEffect(PlacedWorkOrder)(
+				yield* Effect.tryPromise((): Promise<unknown> => response.json()),
+				{ onExcessProperty: "error" },
+			);
+			assert.strictEqual(placed.placement.attempt.hostId, host.hostId);
+			assert.strictEqual(placed.placement.initialEpoch.hostBootId, hostBootId);
+			assert.strictEqual(placed.execution.status, "pending");
+			assert.strictEqual(placed.execution.launch.baseImageId, "c".repeat(64));
+
+			const getResponse = yield* Effect.tryPromise(() =>
+				fetch(`http://127.0.0.1:${port}/v1/work-orders/${placed.placement.workOrder.id}`),
+			);
+			assert.strictEqual(getResponse.status, 200);
+			const persisted = yield* Schema.decodeUnknownEffect(PlacedWorkOrder)(
+				yield* Effect.tryPromise((): Promise<unknown> => getResponse.json()),
+				{ onExcessProperty: "error" },
+			);
+			assert.deepStrictEqual(persisted, placed);
 		}),
 	);
 });

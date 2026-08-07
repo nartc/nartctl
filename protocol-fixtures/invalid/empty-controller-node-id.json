@@ -1,6 +1,6 @@
 {
 	"_tag": "ControllerHello",
-	"protocolVersion": 6,
+	"protocolVersion": 7,
 	"controllerNodeId": "",
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
 	"agentVersion": "0.0.0-phase1"
