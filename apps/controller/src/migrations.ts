@@ -26,6 +26,7 @@ export const controllerMigrations = SqliteMigrator.fromRecord({
 	"10_host_restart_classification": loadMigration("0010_host_restart_classification"),
 	"11_host_sandbox_recovery_plans": loadMigration("0011_host_sandbox_recovery_plans"),
 	"12_controller_sandboxes": loadMigration("0012_controller_sandboxes"),
+	"13_host_sandbox_recovery_metadata": loadMigration("0013_host_sandbox_recovery_metadata"),
 });
 
 export const runControllerMigrations = SqliteMigrator.run({

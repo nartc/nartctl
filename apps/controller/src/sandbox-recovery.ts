@@ -135,16 +135,29 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 			continue;
 		}
 		if (desired.desiredState === "running") {
+			if (observed.runtimeState === "running") {
+				plans.push(
+					makePlan(
+						"adopt-running",
+						"Desired-running Sandbox has a retained disk and a matching live Firecracker process identity",
+					),
+				);
+				continue;
+			}
+			if (observed.recoveryState !== "ready") {
+				plans.push(
+					makePlan(
+						"blocked",
+						"Desired-running Sandbox cannot cold boot because its durable runner metadata is missing",
+					),
+				);
+				continue;
+			}
 			plans.push(
-				observed.runtimeState === "running"
-					? makePlan(
-							"adopt-running",
-							"Desired-running Sandbox has a retained disk and a matching live Firecracker process identity",
-						)
-					: makePlan(
-							"cold-boot-disk",
-							"Desired-running Sandbox has a retained disk but no matching live Firecracker process",
-						),
+				makePlan(
+					"cold-boot-disk",
+					"Desired-running Sandbox has a retained disk and validated durable runner metadata but no matching live Firecracker process",
+				),
 			);
 			continue;
 		}

@@ -165,6 +165,7 @@ layer(testLayer)("Host session resync gate", (it) => {
 						sandboxId: "33333333-3333-4333-8333-333333333333",
 						diskState: "present",
 						diskSizeBytes: 4294967296,
+						recoveryState: "ready",
 						runtimeState: "stopped",
 						process: {
 							pid: 108780,

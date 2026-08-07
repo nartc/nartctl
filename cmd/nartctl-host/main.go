@@ -175,7 +175,7 @@ func runServe(arguments []string) error {
 			SandboxExercises: exerciseService,
 			SandboxInventory: hostinventory.Collector{
 				DataDirectory: config.Storage.DataDir, RuntimeDirectory: runtimeStateDirectory,
-				Runtime: nativeRuntime,
+				Platform: config.Platform, ProtocolVersion: protocol.Version, Runtime: nativeRuntime,
 			},
 		},
 	}

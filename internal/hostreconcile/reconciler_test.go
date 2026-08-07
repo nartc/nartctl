@@ -36,7 +36,7 @@ func (inventory *fakeInventory) Collect(context.Context) ([]protocol.ObservedSan
 	inventory.calls++
 	return []protocol.ObservedSandboxInventory{{
 		SandboxID: "33333333-3333-4333-8333-333333333333", DiskState: "missing",
-		RuntimeState: "absent", RuntimeReason: "runtime-state-absent",
+		RecoveryState: "missing", RuntimeState: "absent", RuntimeReason: "runtime-state-absent",
 	}}, nil
 }
 

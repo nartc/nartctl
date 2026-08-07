@@ -27,7 +27,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -186,6 +186,7 @@ export class ObservedSandboxInventory extends Schema.Class<ObservedSandboxInvent
 	sandboxId: SandboxId,
 	diskState: Schema.Literals(["present", "missing"]),
 	diskSizeBytes: Schema.optionalKey(PositiveInteger),
+	recoveryState: Schema.Literals(["ready", "missing"]),
 	runtimeState: Schema.Literals(["absent", "running", "stopped"]),
 	process: Schema.optionalKey(HostProcessIdentity),
 	runtimeReason: Schema.Literals([
@@ -202,6 +203,9 @@ const ObservedSandboxInventoryEvidence = ObservedSandboxInventory.check(
 			const diskIsConsistent =
 				(entry.diskState === "present" && entry.diskSizeBytes !== undefined) ||
 				(entry.diskState === "missing" && entry.diskSizeBytes === undefined);
+			const recoveryIsConsistent =
+				entry.recoveryState === "missing" ||
+				(entry.recoveryState === "ready" && entry.diskState === "present");
 			const runtimeIsConsistent =
 				(entry.runtimeState === "absent" &&
 					entry.process === undefined &&
@@ -213,9 +217,9 @@ const ObservedSandboxInventoryEvidence = ObservedSandboxInventory.check(
 					entry.process !== undefined &&
 					(entry.runtimeReason === "process-absent" ||
 						entry.runtimeReason === "process-identity-mismatch"));
-			return diskIsConsistent && runtimeIsConsistent;
+			return diskIsConsistent && recoveryIsConsistent && runtimeIsConsistent;
 		},
-		{ expected: "consistent Host-local Sandbox disk and runtime evidence" },
+		{ expected: "consistent Host-local Sandbox disk, recovery, and runtime evidence" },
 	),
 );
 

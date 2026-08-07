@@ -2147,9 +2147,16 @@ full resync boundary.
    complete local Sandbox/run/accepted-work inventory, and dependency readiness.
    The current Phase 1 inventory increment scans the union of Host-local Sandbox
    disk and Firecracker runtime directories. For every recognized Sandbox ID it
-   reports standalone-disk presence and size plus `absent | running | stopped`
-   runtime state, persisted PID/start-time/executable identity, and whether that
-   identity still matches. The Host runtime also stores the creating kernel boot
+   reports standalone-disk presence and size, `ready | missing` durable recovery
+   metadata, plus `absent | running | stopped` runtime state, persisted
+   PID/start-time/executable identity, and whether that identity still matches.
+   `ready` means the owner-only `runner.json` beside `disk.raw` strictly decoded
+   and matched the Sandbox directory, Host platform and protocol, disk path and
+   exact size, immutable Guest and Template revisions, resource contract,
+   canonical boot arguments, Guest socket identity, and an available kernel.
+   Missing metadata remains honest non-recoverable evidence; malformed,
+   incompatible, irregular, or contradictory metadata blocks synchronization.
+   The Host runtime also stores the creating kernel boot
    ID and uses it to derive that observation: a record from another Host boot is
    stopped evidence and its stale PID is never inspected or signalled. Invalid
    directory names, irregular disks, corrupt
@@ -2167,7 +2174,10 @@ full resync boundary.
    `preserve-unrecognized`, or `blocked` plan and an explanation per unioned
    Sandbox ID in the same transaction as the inventory and synchronized
    marker. Host-only state is preserved for owner review, contradictions block,
-   and this planning step performs no VM or disk mutation.
+   and this planning step performs no VM or disk mutation. A retained disk is
+   necessary but not sufficient for `cold-boot-disk`: that disposition is
+   emitted only when the Host also reports validated `runner.json` recovery
+   metadata. Missing metadata produces `blocked` rather than a guessed boot.
    A Host-minted recovery epoch is adopted when its accepted attempt remains
    current; if Controller state proves the attempt was explicitly superseded,
    the Host fences that epoch and preserves its disk for inspection.
@@ -2373,6 +2383,15 @@ Use a Host-local SQLite database through a suitable Go driver for accepted work,
 observed state, fencing data, capacity, and the event journal. Metadata changes
 are transactional; standalone manifests use temporary-file-plus-rename. VM
 disks, logs, screenshots, videos, and reports remain ordinary files.
+
+`runner.json` is a bounded, schema-versioned, `0600` recovery envelope published
+atomically before the first VM boot. It stores no credential material or
+Controller authorization. It records the immutable Sandbox/platform/Guest and
+revision identity, requested resources, and exact native runner specification
+needed to cold boot the retained writable disk. Host inventory validates the
+envelope read-only and fails closed on corruption or incompatibility; actual
+adoption and cold-boot execution remain separately authorized reconciliation
+steps.
 
 Prepared-image manifests record the pinned base-image digest and the compatibility
 and hygiene metadata from Section 8. Prepared images, writable disks, snapshots,

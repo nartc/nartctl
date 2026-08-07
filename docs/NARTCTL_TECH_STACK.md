@@ -733,6 +733,21 @@ ID and replace their prior rows in the same SQLite transaction as inventory and
 the `synchronized` marker. A new connection therefore keeps the last accepted
 plan visible until its replacement snapshot validates.
 
+Protocol version 5 adds bounded recovery-readiness evidence to each Host-local
+Sandbox inventory row. Before the first Firecracker boot, Host atomically
+publishes `<dataDir>/sandboxes/<sandboxId>/runner.json` as a schema-versioned
+`0600` file beside the standalone `disk.raw`. The envelope contains the
+immutable Sandbox/platform/Guest and revision identity, requested resources,
+and exact native boot specification; it contains no secret, credential, or
+Controller authorization. Host accepts it only when strict JSON decoding,
+directory identity, current platform and Guest protocol, disk path and exact
+size, canonical boot arguments, Guest socket identity, and kernel availability
+all agree. A missing envelope is reported as `recoveryState: "missing"`; a
+valid envelope is `ready`; corruption, incompatibility, irregular file type, or
+contradiction fails the snapshot closed. The Controller persists this evidence
+and emits `cold-boot-disk` only for a retained disk whose recovery state is
+`ready`. This increment still performs no adoption, boot, stop, or deletion.
+
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
 immutable; exact writes are idempotent; changed content must advance the

@@ -14,6 +14,7 @@ import (
 	"github.com/nartc/nartctl/internal/imagebuilder"
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
+	"github.com/nartc/nartctl/internal/sandboxrecovery"
 )
 
 type RuntimeObserver interface {
@@ -23,6 +24,8 @@ type RuntimeObserver interface {
 type Collector struct {
 	DataDirectory    string
 	RuntimeDirectory string
+	Platform         string
+	ProtocolVersion  int
 	Runtime          RuntimeObserver
 }
 
@@ -32,6 +35,9 @@ func (collector Collector) Collect(ctx context.Context) ([]protocol.ObservedSand
 	}
 	if collector.Runtime == nil {
 		return nil, errors.New("Host Sandbox inventory runtime is missing")
+	}
+	if collector.Platform == "" || collector.ProtocolVersion <= 0 {
+		return nil, errors.New("Host Sandbox inventory compatibility identity is incomplete")
 	}
 
 	diskRoot := filepath.Join(collector.DataDirectory, "sandboxes")
@@ -63,10 +69,12 @@ func (collector Collector) Collect(ctx context.Context) ([]protocol.ObservedSand
 			return nil, err
 		}
 		entry := protocol.ObservedSandboxInventory{
-			SandboxID: id,
-			DiskState: "missing",
+			SandboxID:     id,
+			DiskState:     "missing",
+			RecoveryState: "missing",
 		}
-		diskPath := filepath.Join(diskRoot, string(id), imagebuilder.DiskFileName)
+		sandboxDirectory := filepath.Join(diskRoot, string(id))
+		diskPath := filepath.Join(sandboxDirectory, imagebuilder.DiskFileName)
 		info, err := os.Lstat(diskPath)
 		switch {
 		case err == nil:
@@ -79,6 +87,21 @@ func (collector Collector) Collect(ctx context.Context) ([]protocol.ObservedSand
 		case errors.Is(err, os.ErrNotExist):
 		default:
 			return nil, fmt.Errorf("inspect Sandbox %s disk: %w", id, err)
+		}
+		recoveryPath := filepath.Join(sandboxDirectory, sandboxrecovery.FileName)
+		_, recoveryErr := sandboxrecovery.Load(recoveryPath, sandboxrecovery.Compatibility{
+			SandboxID: id, Platform: collector.Platform,
+			ProtocolVersion: collector.ProtocolVersion, DiskPath: diskPath,
+		})
+		switch {
+		case recoveryErr == nil:
+			if entry.DiskState != "present" {
+				return nil, fmt.Errorf("Sandbox %s recovery envelope exists without a retained disk", id)
+			}
+			entry.RecoveryState = "ready"
+		case errors.Is(recoveryErr, os.ErrNotExist):
+		default:
+			return nil, fmt.Errorf("inspect Sandbox %s recovery envelope: %w", id, recoveryErr)
 		}
 
 		observation, err := collector.Runtime.Observe(ctx, string(id))

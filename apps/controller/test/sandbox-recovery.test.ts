@@ -34,6 +34,7 @@ const runningInventory = (sandboxId: typeof SandboxId.Type) =>
 		sandboxId,
 		diskState: "present",
 		diskSizeBytes: 4294967296,
+		recoveryState: "ready",
 		runtimeState: "running",
 		process: {
 			pid: 108780,
@@ -47,6 +48,7 @@ const stoppedInventory = (sandboxId: typeof SandboxId.Type) =>
 		sandboxId,
 		diskState: "present",
 		diskSizeBytes: 4294967296,
+		recoveryState: "ready",
 		runtimeState: "stopped",
 		process: {
 			pid: 108780,
@@ -60,6 +62,7 @@ const absentInventory = (sandboxId: typeof SandboxId.Type) =>
 		sandboxId,
 		diskState: "present",
 		diskSizeBytes: 4294967296,
+		recoveryState: "ready",
 		runtimeState: "absent",
 		runtimeReason: "runtime-state-absent",
 	});
@@ -76,6 +79,7 @@ describe("Sandbox recovery planning", () => {
 				destroyed: sandboxId("10000000-0000-4000-8000-000000000006"),
 				missingObservation: sandboxId("10000000-0000-4000-8000-000000000007"),
 				unrecognized: sandboxId("10000000-0000-4000-8000-000000000008"),
+				missingRecovery: sandboxId("10000000-0000-4000-8000-000000000009"),
 			};
 			const plans = yield* planSandboxRecovery(
 				hostId,
@@ -89,6 +93,7 @@ describe("Sandbox recovery planning", () => {
 					desired(sandboxIds.parkedRunning, "parked"),
 					desired(sandboxIds.destroyed, "destroyed"),
 					desired(sandboxIds.missingObservation, "running"),
+					desired(sandboxIds.missingRecovery, "running"),
 				],
 				[
 					runningInventory(sandboxIds.adopt),
@@ -97,12 +102,26 @@ describe("Sandbox recovery planning", () => {
 					decodeInventory({
 						sandboxId: sandboxIds.missingDisk,
 						diskState: "missing",
+						recoveryState: "missing",
 						runtimeState: "absent",
 						runtimeReason: "runtime-state-absent",
 					}),
 					runningInventory(sandboxIds.parkedRunning),
 					absentInventory(sandboxIds.destroyed),
 					stoppedInventory(sandboxIds.unrecognized),
+					decodeInventory({
+						sandboxId: sandboxIds.missingRecovery,
+						diskState: "present",
+						diskSizeBytes: 4294967296,
+						recoveryState: "missing",
+						runtimeState: "stopped",
+						process: {
+							pid: 108780,
+							startTimeTicks: 987654,
+							executablePath: "/usr/local/bin/firecracker",
+						},
+						runtimeReason: "process-absent",
+					}),
 				],
 				plannedAt,
 			);
@@ -115,6 +134,7 @@ describe("Sandbox recovery planning", () => {
 			assert.strictEqual(dispositions.get(sandboxIds.destroyed), "blocked");
 			assert.strictEqual(dispositions.get(sandboxIds.missingObservation), "blocked");
 			assert.strictEqual(dispositions.get(sandboxIds.unrecognized), "preserve-unrecognized");
+			assert.strictEqual(dispositions.get(sandboxIds.missingRecovery), "blocked");
 			assert.strictEqual(plans[0]?.bootId, bootId);
 			assert.strictEqual(plans[0]?.controllerIncarnationId, incarnationId);
 			assert.strictEqual(plans[0]?.plannedAt, plannedAt);

@@ -78,6 +78,7 @@ const HostSandboxInventoryRow = Schema.Struct({
 	sandbox_id: Schema.String,
 	disk_state: Schema.Literals(["present", "missing"]),
 	disk_size_bytes: Schema.NullOr(Schema.Int),
+	recovery_state: Schema.Literals(["ready", "missing"]),
 	runtime_state: Schema.Literals(["absent", "running", "stopped"]),
 	process_pid: Schema.NullOr(Schema.Int),
 	process_start_time_ticks: Schema.NullOr(Schema.Int),
@@ -139,6 +140,7 @@ const fromInventoryRow = (row: typeof HostSandboxInventoryRow.Type) => ({
 	sandboxId: row.sandbox_id,
 	diskState: row.disk_state,
 	...(row.disk_size_bytes === null ? {} : { diskSizeBytes: row.disk_size_bytes }),
+	recoveryState: row.recovery_state,
 	runtimeState: row.runtime_state,
 	...(row.process_pid === null ||
 	row.process_start_time_ticks === null ||
@@ -225,7 +227,7 @@ export const HostResyncStoreLive = Layer.effect(
 			const row = rows[0];
 			if (row === undefined) return yield* HostResyncNotFound.make({ hostId });
 			const rawInventoryRows = yield* sql<typeof HostSandboxInventoryRow.Type>`
-				SELECT host_id, sandbox_id, disk_state, disk_size_bytes, runtime_state,
+				SELECT host_id, sandbox_id, disk_state, disk_size_bytes, recovery_state, runtime_state,
 					process_pid, process_start_time_ticks, process_executable_path,
 					runtime_reason, observed_at
 				FROM host_sandbox_inventory
@@ -334,11 +336,11 @@ export const HostResyncStoreLive = Layer.effect(
 									yield* sql`
 										INSERT INTO host_sandbox_inventory (
 											host_id, sandbox_id, disk_state, disk_size_bytes,
-											runtime_state, process_pid, process_start_time_ticks,
+											recovery_state, runtime_state, process_pid, process_start_time_ticks,
 											process_executable_path, runtime_reason, observed_at
 										) VALUES (
 											${hostId}, ${entry.sandboxId}, ${entry.diskState},
-											${entry.diskSizeBytes ?? null}, ${entry.runtimeState},
+											${entry.diskSizeBytes ?? null}, ${entry.recoveryState}, ${entry.runtimeState},
 											${entry.process?.pid ?? null}, ${entry.process?.startTimeTicks ?? null},
 											${entry.process?.executablePath ?? null}, ${entry.runtimeReason}, ${now}
 										)

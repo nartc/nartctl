@@ -14,6 +14,7 @@ import (
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
+	"github.com/nartc/nartctl/internal/sandboxrecovery"
 )
 
 type fakeImageResolver struct {
@@ -27,10 +28,11 @@ func (resolver *fakeImageResolver) Resolve(context.Context, protocol.SandboxExer
 }
 
 type fakeMachine struct {
-	boots        []bool
-	commands     []guest.Command
-	destroys     int
-	diskContents []byte
+	boots                   []bool
+	commands                []guest.Command
+	destroys                int
+	diskContents            []byte
+	recoveryEnvelopePresent bool
 }
 
 func (machine *fakeMachine) BootAndRun(
@@ -42,6 +44,13 @@ func (machine *fakeMachine) BootAndRun(
 ) (BootEvidence, error) {
 	machine.boots = append(machine.boots, cold)
 	machine.commands = append(machine.commands, command)
+	if !cold {
+		info, err := os.Stat(filepath.Join(filepath.Dir(spec.DiskPath), sandboxrecovery.FileName))
+		if err != nil {
+			return BootEvidence{}, err
+		}
+		machine.recoveryEnvelopePresent = info.Mode().IsRegular() && info.Mode().Perm() == 0o600
+	}
 	if cold {
 		contents, err := os.ReadFile(spec.DiskPath)
 		if err != nil {
@@ -74,6 +83,22 @@ func (machine *fakeMachine) BootAndRun(
 	}, nil
 }
 
+type sparseDiskBackend struct{}
+
+func (sparseDiskBackend) Clone(_ context.Context, sourcePath, destinationPath string) error {
+	contents, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(destinationPath), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(destinationPath, contents, 0o600); err != nil {
+		return err
+	}
+	return os.Truncate(destinationPath, 1024*1024*1024)
+}
+
 func (machine *fakeMachine) Destroy(context.Context, string) error {
 	machine.destroys++
 	return nil
@@ -92,6 +117,9 @@ func TestServiceRunsAndPersistsStandaloneColdBootProof(t *testing.T) {
 	}
 	if !reflect.DeepEqual(machine.boots, []bool{false, true}) {
 		t.Fatalf("unexpected boot sequence: %+v", machine.boots)
+	}
+	if !machine.recoveryEnvelopePresent {
+		t.Fatal("durable recovery envelope was not published before first boot")
 	}
 	if len(machine.commands) != 2 || len(machine.commands[0].Argv) != 3 ||
 		!strings.Contains(machine.commands[0].Argv[2], "/usr/bin/sync -f "+proofPath) {
@@ -162,7 +190,7 @@ func makeServiceFixture(t *testing.T) (Service, *fakeImageResolver, *fakeMachine
 	service := Service{
 		DataDirectory: root, KernelImagePath: kernelPath,
 		Installed: InstalledIdentity{Version: "v0.5.1", Commit: strings.Repeat("a", 40), ProtocolVersion: protocol.Version},
-		Capacity:  ledger, Images: images, Disks: runner.FileImageDiskBackend{}, Machine: machine,
+		Capacity:  ledger, Images: images, Disks: sparseDiskBackend{}, Machine: machine,
 	}
 	digest := protocol.Sha256Digest("sha256:" + strings.Repeat("b", 64))
 	intent := protocol.SandboxExerciseIntent{
@@ -172,7 +200,7 @@ func makeServiceFixture(t *testing.T) (Service, *fakeImageResolver, *fakeMachine
 		PreparedImageRevision:        "20202020-2020-4020-8020-202020202020",
 		ConfiguredTemplateRevisionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		GuestVersion:                 "v0.5.1",
-		Resources:                    protocol.ResourceRequest{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4},
+		Resources:                    protocol.ResourceRequest{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 1},
 	}
 	return service, images, machine, ledger, intent
 }

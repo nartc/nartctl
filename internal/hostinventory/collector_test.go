@@ -4,10 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nartc/nartctl/internal/imagebuilder"
+	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
+	"github.com/nartc/nartctl/internal/runner/firecracker"
+	"github.com/nartc/nartctl/internal/sandboxrecovery"
 )
 
 type fakeRuntime struct {
@@ -48,6 +52,7 @@ func TestCollectorReportsTheSortedUnionOfDisksAndPIDSafeRuntimeState(t *testing.
 	}
 	collector := Collector{
 		DataDirectory: dataDirectory, RuntimeDirectory: runtimeDirectory,
+		Platform: "linux-amd64-firecracker-v1", ProtocolVersion: protocol.Version,
 		Runtime: fakeRuntime{observations: map[string]runner.Observation{
 			runtimeOnlyID: {
 				SandboxID: runtimeOnlyID, State: runner.RuntimeStopped,
@@ -68,8 +73,87 @@ func TestCollectorReportsTheSortedUnionOfDisksAndPIDSafeRuntimeState(t *testing.
 		t.Fatalf("unexpected runtime-only inventory: %+v", inventory[0])
 	}
 	if inventory[1].DiskState != "present" || inventory[1].DiskSizeBytes == nil ||
-		*inventory[1].DiskSizeBytes != uint64(len("standalone disk")) || inventory[1].RuntimeState != "absent" {
+		*inventory[1].DiskSizeBytes != uint64(len("standalone disk")) || inventory[1].RecoveryState != "missing" ||
+		inventory[1].RuntimeState != "absent" {
 		t.Fatalf("unexpected disk-only inventory: %+v", inventory[1])
+	}
+}
+
+func TestCollectorReportsOnlyValidatedRecoveryMetadataAsReady(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	dataDirectory := filepath.Join(root, "data")
+	runtimeDirectory := filepath.Join(dataDirectory, "runtime")
+	sandboxID := protocol.RandomID("33333333-3333-4333-8333-333333333333")
+	sandboxDirectory := filepath.Join(dataDirectory, "sandboxes", string(sandboxID))
+	if err := os.MkdirAll(sandboxDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	diskPath := filepath.Join(sandboxDirectory, imagebuilder.DiskFileName)
+	disk, err := os.OpenFile(diskPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disk.Truncate(1024 * 1024 * 1024); err != nil {
+		disk.Close()
+		t.Fatal(err)
+	}
+	if err := disk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kernelPath := filepath.Join(root, "vmlinux")
+	if err := os.WriteFile(kernelPath, []byte("kernel"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	preparedRevision := protocol.RandomID("20202020-2020-4020-8020-202020202020")
+	templateRevision := protocol.RandomID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	bootArgs, err := firecracker.DefaultBootArgs(firecracker.GuestBootParameters{
+		SandboxID: string(sandboxID), PreparedImageRevision: string(preparedRevision),
+		ConfiguredTemplateRevisionID: string(templateRevision), GuestPort: 10789,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compatibility := sandboxrecovery.Compatibility{
+		SandboxID: sandboxID, Platform: "linux-amd64-firecracker-v1",
+		ProtocolVersion: protocol.Version, DiskPath: diskPath,
+	}
+	if err := sandboxrecovery.Write(
+		filepath.Join(sandboxDirectory, sandboxrecovery.FileName),
+		sandboxrecovery.Envelope{
+			SchemaVersion: sandboxrecovery.SchemaVersion, SandboxID: sandboxID,
+			Platform: compatibility.Platform, GuestVersion: "v0.8.0",
+			GuestCommit: protocol.GitCommit(strings.Repeat("a", 40)), GuestProtocolVersion: protocol.Version,
+			PreparedImageRevision: preparedRevision, ConfiguredTemplateRevisionID: templateRevision,
+			Resources: protocol.ResourceRequest{VCPUs: 2, MemoryMiB: 2048, DiskGiB: 1},
+			Spec: runner.SandboxSpec{
+				ID: string(sandboxID), KernelImagePath: kernelPath, DiskPath: diskPath,
+				BootArgs: bootArgs, VCPUCount: 2, MemoryMiB: 2048, GuestCID: 5, GuestPort: 10789,
+			},
+		},
+		compatibility,
+	); err != nil {
+		t.Fatal(err)
+	}
+	collector := Collector{
+		DataDirectory: dataDirectory, RuntimeDirectory: runtimeDirectory,
+		Platform: compatibility.Platform, ProtocolVersion: protocol.Version,
+		Runtime: fakeRuntime{observations: map[string]runner.Observation{}},
+	}
+	inventory, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory) != 1 || inventory[0].RecoveryState != "ready" {
+		t.Fatalf("validated recovery envelope was not reported ready: %+v", inventory)
+	}
+
+	if err := os.WriteFile(filepath.Join(sandboxDirectory, sandboxrecovery.FileName), []byte("{\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collector.Collect(context.Background()); err == nil || !strings.Contains(err.Error(), "recovery envelope") {
+		t.Fatalf("corrupt recovery envelope did not fail inventory closed: %v", err)
 	}
 }
 
@@ -85,6 +169,7 @@ func TestCollectorRejectsUnrecognizedLocalEntriesWithoutDeletingThem(t *testing.
 	}
 	collector := Collector{
 		DataDirectory: dataDirectory, RuntimeDirectory: runtimeDirectory,
+		Platform: "linux-amd64-firecracker-v1", ProtocolVersion: protocol.Version,
 		Runtime: fakeRuntime{observations: map[string]runner.Observation{}},
 	}
 

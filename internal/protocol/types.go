@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	Version                = 4
+	Version                = 5
 	MaxEncodedMessageBytes = 1024 * 1024
 )
 
@@ -261,6 +261,7 @@ type ObservedSandboxInventory struct {
 	SandboxID     RandomID             `json:"sandboxId"`
 	DiskState     string               `json:"diskState"`
 	DiskSizeBytes *uint64              `json:"diskSizeBytes,omitempty"`
+	RecoveryState string               `json:"recoveryState"`
 	RuntimeState  string               `json:"runtimeState"`
 	Process       *HostProcessIdentity `json:"process,omitempty"`
 	RuntimeReason string               `json:"runtimeReason"`
@@ -728,6 +729,15 @@ func validateObservedSandboxInventory(inventory ObservedSandboxInventory) error 
 		}
 	default:
 		return fmt.Errorf("unsupported Sandbox inventory disk state %q", inventory.DiskState)
+	}
+	switch inventory.RecoveryState {
+	case "ready":
+		if inventory.DiskState != "present" {
+			return errors.New("ready Sandbox recovery metadata lacks a retained disk")
+		}
+	case "missing":
+	default:
+		return fmt.Errorf("unsupported Sandbox inventory recovery state %q", inventory.RecoveryState)
 	}
 
 	switch inventory.RuntimeState {

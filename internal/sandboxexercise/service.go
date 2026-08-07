@@ -22,6 +22,7 @@ import (
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/runner/firecracker"
+	"github.com/nartc/nartctl/internal/sandboxrecovery"
 )
 
 const (
@@ -157,6 +158,24 @@ func (service Service) run(ctx context.Context, intent protocol.SandboxExerciseI
 		ID: string(intent.ExerciseID), KernelImagePath: service.KernelImagePath,
 		DiskPath: diskPath, BootArgs: bootArgs, VCPUCount: int(intent.Resources.VCPUs),
 		MemoryMiB: int(intent.Resources.MemoryMiB), GuestCID: guestCID(intent.ExerciseID), GuestPort: guestPort,
+	}
+	if err := sandboxrecovery.Write(
+		filepath.Join(sandboxDirectory, sandboxrecovery.FileName),
+		sandboxrecovery.Envelope{
+			SchemaVersion: sandboxrecovery.SchemaVersion, SandboxID: intent.ExerciseID,
+			Platform: intent.Platform, GuestVersion: intent.GuestVersion,
+			GuestCommit:                  protocol.GitCommit(service.Installed.Commit),
+			GuestProtocolVersion:         service.Installed.ProtocolVersion,
+			PreparedImageRevision:        intent.PreparedImageRevision,
+			ConfiguredTemplateRevisionID: intent.ConfiguredTemplateRevisionID,
+			Resources:                    intent.Resources, Spec: spec,
+		},
+		sandboxrecovery.Compatibility{
+			SandboxID: intent.ExerciseID, Platform: intent.Platform,
+			ProtocolVersion: service.Installed.ProtocolVersion, DiskPath: diskPath,
+		},
+	); err != nil {
+		return protocol.ObservedSandboxExercise{}, fmt.Errorf("persist Sandbox recovery envelope: %w", err)
 	}
 	expected := BootExpectation{
 		SandboxID: intent.ExerciseID, GuestVersion: intent.GuestVersion,

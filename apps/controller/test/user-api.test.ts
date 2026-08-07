@@ -244,6 +244,7 @@ layer(testLayer)("Controller user API", (it) => {
 						sandboxId: "73737373-7373-4373-8373-737373737373",
 						diskState: "present",
 						diskSizeBytes: 4294967296,
+						recoveryState: "ready",
 						runtimeState: "absent",
 						runtimeReason: "runtime-state-absent",
 					}),
