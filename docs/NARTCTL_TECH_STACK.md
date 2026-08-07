@@ -770,10 +770,16 @@ reported and preserved but is not promoted into Controller desire.
 
 This increment intentionally exposes no WorkOrder submission endpoint and has
 no production writer for the first `accepted-work.json`; those arrive with the
-real WorkOrder launch path. A successful native cold boot is reported as
-`waiting-for-guest-agent`, not ready. Guest reconnect/readiness, workload and
-harness recovery, superseded-writer fencing, VMM adoption, and destructive
-recovery actions remain subsequent slices.
+real WorkOrder launch path. Native recovery creates the Firecracker vsock
+listener before cold boot, persists `waiting-for-guest-agent` after the VMM is
+running, and advances to `configuring-guest` only after the Guest reconnects
+with the exact retained Sandbox, release, prepared-image, and Template-revision
+identity, then captures its Guest boot ID. The Host retains that Guest client
+for the following configuration slice. A mismatched identity or handshake
+deadline fails the recovery and
+stops the newly recovered VM. This is still not Sandbox readiness: Guest Init,
+protected inputs, workload and harness recovery, superseded-writer fencing, VMM
+adoption, and destructive recovery actions remain subsequent slices.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are

@@ -2846,10 +2846,17 @@ Controller adopts that one successor transactionally when all immutable
 identities and state transitions agree, makes replay idempotent, and preserves
 unknown Host-local accepted work without silently importing it.
 
-The current native recovery action stops honestly at
-`waiting-for-guest-agent`: it proves durable fencing and Firecracker cold boot,
-not Guest readiness or resumed coding work. Writing the initial Host acceptance
-during real WorkOrder launch, Guest reconnect/readiness, harness-session resume,
+The current native recovery action opens the identity-bound Firecracker vsock
+listener before cold boot, durably records `waiting-for-guest-agent`, and then
+accepts only a `GuestHello` whose Sandbox, Guest release, prepared-image
+revision, and configured-Template revision agree with the retained recovery
+envelope. The first validated Guest boot ID is captured as observation. A
+validated connection is retained by the running Host process and the Sandbox
+advances to `configuring-guest`; an identity mismatch or handshake deadline
+fails the recovery and stops the VM. This proves durable fencing,
+Firecracker cold boot, and Guest reconnect—not Init, inputs, workload
+readiness, or resumed coding work. Writing the initial Host acceptance during
+real WorkOrder launch, Guest configuration/readiness, harness-session resume,
 superseded-harness termination, VMM adoption, and destructive recovery actions
 remain later increments. Host operations and input intents are idempotent. Host
 events are sequenced,

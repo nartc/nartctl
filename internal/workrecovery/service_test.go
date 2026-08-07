@@ -3,12 +3,14 @@ package workrecovery
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/nartc/nartctl/internal/guest"
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/sandboxrecovery"
@@ -21,8 +23,9 @@ const (
 )
 
 type memoryAcceptanceStore struct {
-	states []AcceptedState
-	saves  int
+	states     []AcceptedState
+	saves      int
+	failSaveAt int
 }
 
 func (store *memoryAcceptanceStore) List() ([]AcceptedState, error) {
@@ -31,6 +34,9 @@ func (store *memoryAcceptanceStore) List() ([]AcceptedState, error) {
 
 func (store *memoryAcceptanceStore) Save(state AcceptedState) error {
 	store.saves++
+	if store.saves == store.failSaveAt {
+		return errors.New("fixture save failure")
+	}
 	for index := range store.states {
 		if store.states[index].Sandbox.ID == state.Sandbox.ID {
 			store.states[index] = state
@@ -48,8 +54,10 @@ func (resolver fixedEnvelopeResolver) Resolve(protocol.RandomID) (sandboxrecover
 }
 
 type fakeRuntime struct {
-	state     runner.RuntimeState
-	coldBoots int
+	state            runner.RuntimeState
+	coldBoots        int
+	destroys         int
+	listenerPrepared func() bool
 }
 
 func (*fakeRuntime) Create(context.Context, runner.SandboxSpec) (runner.Observation, error) {
@@ -61,12 +69,43 @@ func (runtime *fakeRuntime) Observe(_ context.Context, sandboxID string) (runner
 }
 
 func (runtime *fakeRuntime) ColdBoot(_ context.Context, spec runner.SandboxSpec) (runner.Observation, error) {
+	if runtime.listenerPrepared != nil && !runtime.listenerPrepared() {
+		return runner.Observation{}, errors.New("Guest listener was not prepared before cold boot")
+	}
 	runtime.coldBoots++
 	runtime.state = runner.RuntimeRunning
 	return runner.Observation{SandboxID: spec.ID, State: runner.RuntimeRunning, Reason: "cold-booted"}, nil
 }
 
-func (*fakeRuntime) Destroy(context.Context, string) error { return errors.New("unexpected destroy") }
+func (runtime *fakeRuntime) Destroy(context.Context, string) error {
+	runtime.destroys++
+	runtime.state = runner.RuntimeStopped
+	return nil
+}
+
+type fakeGuestListenerFactory struct {
+	hello   protocol.GuestHello
+	listens int
+}
+
+func (factory *fakeGuestListenerFactory) Listen(runner.SandboxSpec) (GuestListener, error) {
+	factory.listens++
+	return fakeGuestListener{hello: factory.hello}, nil
+}
+
+type fakeGuestListener struct {
+	hello protocol.GuestHello
+}
+
+func (listener fakeGuestListener) Accept(ctx context.Context) (*guest.Client, error) {
+	hostConnection, guestConnection := net.Pipe()
+	go func() {
+		_ = (guest.Agent{Hello: listener.hello}).Serve(context.Background(), guestConnection)
+	}()
+	return guest.NewClient(hostConnection), nil
+}
+
+func (fakeGuestListener) Close() error { return nil }
 
 func TestServiceMintsFenceBeforeColdBootAndReplaysTheSuccessor(t *testing.T) {
 	t.Parallel()
@@ -74,6 +113,8 @@ func TestServiceMintsFenceBeforeColdBootAndReplaysTheSuccessor(t *testing.T) {
 	initial := acceptedFixture()
 	store := &memoryAcceptanceStore{states: []AcceptedState{initial}}
 	runtime := &fakeRuntime{state: runner.RuntimeStopped}
+	guestListeners := &fakeGuestListenerFactory{hello: guestHelloFixture(initial)}
+	runtime.listenerPrepared = func() bool { return guestListeners.listens > 0 }
 	ids := []protocol.RandomID{
 		"aaaaaaaa-1111-4111-8111-111111111111",
 		"bbbbbbbb-2222-4222-8222-222222222222",
@@ -81,10 +122,12 @@ func TestServiceMintsFenceBeforeColdBootAndReplaysTheSuccessor(t *testing.T) {
 	service := Service{
 		HostID: testHostID, BootID: testBootID, Store: store,
 		Envelopes: fixedEnvelopeResolver{envelope: sandboxrecovery.Envelope{
+			GuestVersion:                 "v0.9.0",
+			PreparedImageRevision:        "14141414-1414-4414-8414-141414141414",
 			ConfiguredTemplateRevisionID: initial.Sandbox.TemplateRevisionID,
 			Spec:                         runner.SandboxSpec{ID: string(testSandboxID)},
 		}},
-		Runtime: runtime,
+		Runtime: runtime, Guests: guestListeners, GuestSessions: NewGuestSessionRegistry(),
 		NewRandomID: func() (protocol.RandomID, error) {
 			id := ids[0]
 			ids = ids[1:]
@@ -106,7 +149,7 @@ func TestServiceMintsFenceBeforeColdBootAndReplaysTheSuccessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.coldBoots != 1 || store.saves != 2 {
+	if runtime.coldBoots != 1 || store.saves != 3 {
 		t.Fatalf("cold boot = %d, durable saves = %d", runtime.coldBoots, store.saves)
 	}
 	if len(observed.ExecutionEpochs) != 2 || len(observed.PlacementAttempts) != 1 || len(observed.Sandboxes) != 1 {
@@ -120,7 +163,8 @@ func TestServiceMintsFenceBeforeColdBootAndReplaysTheSuccessor(t *testing.T) {
 		t.Fatalf("invalid fenced successor: parent=%+v successor=%+v", parent, successor)
 	}
 	if observed.Sandboxes[0].CurrentEpochID == nil || *observed.Sandboxes[0].CurrentEpochID != successor.ID ||
-		observed.Sandboxes[0].ObservedLifecycle != "waiting-for-guest-agent" {
+		observed.Sandboxes[0].ObservedLifecycle != "configuring-guest" || observed.Sandboxes[0].GuestBootID == nil ||
+		*observed.Sandboxes[0].GuestBootID != guestListeners.hello.GuestBootID {
 		t.Fatalf("unexpected recovered Sandbox: %+v", observed.Sandboxes[0])
 	}
 	if err := protocol.ValidateExecutionOwnership(
@@ -150,6 +194,7 @@ func TestServiceDoesNotTreatControllerDesireAsHostAcceptance(t *testing.T) {
 	service := Service{
 		HostID: testHostID, BootID: testBootID, Store: &memoryAcceptanceStore{},
 		Envelopes: fixedEnvelopeResolver{}, Runtime: runtime,
+		Guests: &fakeGuestListenerFactory{}, GuestSessions: NewGuestSessionRegistry(),
 	}
 	observed, err := service.Reconcile(context.Background(), desiredFixture(initial))
 	if err != nil {
@@ -175,6 +220,7 @@ func TestServiceDoesNotRecoverATerminalExecutionEpoch(t *testing.T) {
 	service := Service{
 		HostID: testHostID, BootID: testBootID, Store: store,
 		Envelopes: fixedEnvelopeResolver{}, Runtime: runtime,
+		Guests: &fakeGuestListenerFactory{}, GuestSessions: NewGuestSessionRegistry(),
 	}
 
 	observed, err := service.Reconcile(context.Background(), desiredFixture(terminal))
@@ -183,6 +229,93 @@ func TestServiceDoesNotRecoverATerminalExecutionEpoch(t *testing.T) {
 	}
 	if runtime.coldBoots != 0 || store.saves != 0 || !reflect.DeepEqual(observed.ExecutionEpochs, terminal.Epochs) {
 		t.Fatalf("terminal ownership was mutated: %+v", observed)
+	}
+}
+
+func TestServiceFailsAndStopsRecoveryForTheWrongGuestIdentity(t *testing.T) {
+	t.Parallel()
+
+	initial := acceptedFixture()
+	store := &memoryAcceptanceStore{states: []AcceptedState{initial}}
+	runtime := &fakeRuntime{state: runner.RuntimeStopped}
+	hello := guestHelloFixture(initial)
+	hello.AgentVersion = "v0.8.3"
+	guestListeners := &fakeGuestListenerFactory{hello: hello}
+	service := Service{
+		HostID: testHostID, BootID: testBootID, Store: store,
+		Envelopes: fixedEnvelopeResolver{envelope: recoveryEnvelopeFixture(initial)},
+		Runtime:   runtime, Guests: guestListeners, GuestSessions: NewGuestSessionRegistry(),
+		NewRandomID: sequentialIDs(
+			"aaaaaaaa-1111-4111-8111-111111111111",
+			"bbbbbbbb-2222-4222-8222-222222222222",
+		),
+		Now: func() time.Time { return time.Date(2026, 8, 7, 17, 0, 0, 0, time.UTC) },
+	}
+
+	observed, err := service.Reconcile(context.Background(), desiredFixture(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.coldBoots != 1 || runtime.destroys != 1 || service.GuestSessions.Has(testSandboxID) {
+		t.Fatalf("failed Guest recovery was not cleaned up: runtime=%+v sessions=%v", runtime, service.GuestSessions.Has(testSandboxID))
+	}
+	if observed.Sandboxes[0].ObservedLifecycle != "failed" || observed.PlacementAttempts[0].State != "failed" ||
+		observed.PlacementAttempts[0].EndedAt == nil || observed.ExecutionEpochs[1].State != "failed" ||
+		observed.ExecutionEpochs[1].EndedAt == nil {
+		t.Fatalf("wrong Guest identity did not durably fail ownership: %+v", observed)
+	}
+}
+
+func TestServiceStopsTheVMWhenConnectedGuestStateCannotBePersisted(t *testing.T) {
+	t.Parallel()
+
+	initial := acceptedFixture()
+	store := &memoryAcceptanceStore{states: []AcceptedState{initial}, failSaveAt: 3}
+	runtime := &fakeRuntime{state: runner.RuntimeStopped}
+	guestListeners := &fakeGuestListenerFactory{hello: guestHelloFixture(initial)}
+	service := Service{
+		HostID: testHostID, BootID: testBootID, Store: store,
+		Envelopes: fixedEnvelopeResolver{envelope: recoveryEnvelopeFixture(initial)},
+		Runtime:   runtime, Guests: guestListeners, GuestSessions: NewGuestSessionRegistry(),
+		NewRandomID: sequentialIDs(
+			"aaaaaaaa-1111-4111-8111-111111111111",
+			"bbbbbbbb-2222-4222-8222-222222222222",
+		),
+		Now: func() time.Time { return time.Date(2026, 8, 7, 17, 0, 0, 0, time.UTC) },
+	}
+
+	observed, err := service.Reconcile(context.Background(), desiredFixture(initial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.saves != 4 || runtime.destroys != 1 || observed.Sandboxes[0].ObservedLifecycle != "failed" ||
+		service.GuestSessions.Has(testSandboxID) {
+		t.Fatalf("unpersisted Guest connection was left active: saves=%d runtime=%+v observed=%+v", store.saves, runtime, observed)
+	}
+}
+
+func guestHelloFixture(state AcceptedState) protocol.GuestHello {
+	return protocol.GuestHello{
+		Tag: "GuestHello", ProtocolVersion: protocol.Version,
+		SandboxID: state.Sandbox.ID, GuestBootID: "15151515-1515-4515-8515-151515151515",
+		AgentVersion: "v0.9.0", PreparedImageRevision: "14141414-1414-4414-8414-141414141414",
+		ConfiguredTemplateRevisionID: state.Sandbox.TemplateRevisionID,
+	}
+}
+
+func recoveryEnvelopeFixture(state AcceptedState) sandboxrecovery.Envelope {
+	return sandboxrecovery.Envelope{
+		GuestVersion: "v0.9.0", PreparedImageRevision: "14141414-1414-4414-8414-141414141414",
+		ConfiguredTemplateRevisionID: state.Sandbox.TemplateRevisionID,
+		Spec:                         runner.SandboxSpec{ID: string(state.Sandbox.ID)},
+	}
+}
+
+func sequentialIDs(ids ...protocol.RandomID) func() (protocol.RandomID, error) {
+	return func() (protocol.RandomID, error) {
+		id := ids[0]
+		ids = ids[1:]
+		return id, nil
 	}
 }
 

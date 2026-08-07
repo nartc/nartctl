@@ -137,6 +137,7 @@ func runServe(arguments []string) error {
 	if err != nil {
 		return err
 	}
+	guestSessions := workrecovery.NewGuestSessionRegistry()
 	exerciseService := sandboxexercise.Service{
 		DataDirectory:   config.Storage.DataDir,
 		KernelImagePath: filepath.Join(filepath.Dir(host.InstalledManifestPath), baseimage.InstalledKernelFileName),
@@ -187,7 +188,12 @@ func runServe(arguments []string) error {
 					DataDirectory: config.Storage.DataDir, Platform: config.Platform,
 					ProtocolVersion: protocol.Version,
 				},
-				Runtime: nativeRuntime, Logger: slog.Default(),
+				Runtime: nativeRuntime,
+				Guests: workrecovery.FirecrackerGuestListenerFactory{
+					StateDirectory: runtimeStateDirectory,
+				},
+				GuestSessions: guestSessions,
+				Logger:        slog.Default(),
 			},
 		},
 	}

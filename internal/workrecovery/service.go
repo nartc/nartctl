@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/nartc/nartctl/internal/guest"
 	"github.com/nartc/nartctl/internal/imagebuilder"
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
@@ -51,18 +52,22 @@ type Observation struct {
 }
 
 type Service struct {
-	HostID      protocol.RandomID
-	BootID      protocol.RandomID
-	Store       AcceptanceStore
-	Envelopes   EnvelopeResolver
-	Runtime     runner.PlatformRuntime
-	NewRandomID func() (protocol.RandomID, error)
-	Now         func() time.Time
-	Logger      *slog.Logger
+	HostID                protocol.RandomID
+	BootID                protocol.RandomID
+	Store                 AcceptanceStore
+	Envelopes             EnvelopeResolver
+	Runtime               runner.PlatformRuntime
+	Guests                GuestListenerFactory
+	GuestSessions         *GuestSessionRegistry
+	GuestHandshakeTimeout time.Duration
+	NewRandomID           func() (protocol.RandomID, error)
+	Now                   func() time.Time
+	Logger                *slog.Logger
 }
 
 func (service Service) Reconcile(ctx context.Context, desired protocol.DesiredState) (Observation, error) {
-	if service.HostID == "" || service.BootID == "" || service.Store == nil || service.Envelopes == nil || service.Runtime == nil {
+	if service.HostID == "" || service.BootID == "" || service.Store == nil || service.Envelopes == nil ||
+		service.Runtime == nil || service.Guests == nil || service.GuestSessions == nil || service.GuestHandshakeTimeout < 0 {
 		return Observation{}, errors.New("WorkOrder recovery service is incomplete")
 	}
 	states, err := service.Store.List()
@@ -112,12 +117,9 @@ func (service Service) Reconcile(ctx context.Context, desired protocol.DesiredSt
 				continue
 			}
 		}
-		envelope, err := service.Envelopes.Resolve(state.Sandbox.ID)
+		envelope, err := service.resolveEnvelope(state)
 		if err != nil {
-			return Observation{}, fmt.Errorf("resolve accepted Sandbox %s recovery envelope: %w", state.Sandbox.ID, err)
-		}
-		if envelope.ConfiguredTemplateRevisionID != state.Sandbox.TemplateRevisionID {
-			return Observation{}, fmt.Errorf("accepted Sandbox %s Template revision differs from recovery envelope", state.Sandbox.ID)
+			return Observation{}, err
 		}
 		if current.ID == wanted.currentEpoch.ID {
 			state, err = service.mintSuccessor(state)
@@ -128,28 +130,32 @@ func (service Service) Reconcile(ctx context.Context, desired protocol.DesiredSt
 				return Observation{}, fmt.Errorf("persist Sandbox %s successor recovery epoch: %w", state.Sandbox.ID, err)
 			}
 		}
+		listener, listenErr := service.Guests.Listen(envelope.Spec)
+		if listenErr != nil {
+			state, err = service.failRecovery(ctx, state, fmt.Errorf("listen for recovered Guest: %w", listenErr))
+			if err != nil {
+				return Observation{}, err
+			}
+			states[index] = state
+			continue
+		}
 		booted, bootErr := service.Runtime.ColdBoot(ctx, envelope.Spec)
 		current = currentEpoch(state)
 		if current == nil {
+			_ = listener.Close()
 			return Observation{}, errors.New("successor recovery epoch disappeared")
 		}
-		now := service.nowTimestamp()
 		if bootErr != nil || booted.State != runner.RuntimeRunning {
-			current.State = "failed"
-			current.EndedAt = &now
-			state.Attempt.State = "failed"
-			state.Sandbox.ObservedLifecycle = "failed"
-			if err := replaceCurrentEpoch(&state, *current); err != nil {
+			closeErr := listener.Close()
+			destroyErr := service.Runtime.Destroy(context.WithoutCancel(ctx), string(state.Sandbox.ID))
+			cause := bootErr
+			if cause == nil {
+				cause = fmt.Errorf("cold boot returned runtime state %q", booted.State)
+			}
+			state, err = service.failRecovery(ctx, state, errors.Join(cause, closeErr, destroyErr))
+			if err != nil {
 				return Observation{}, err
 			}
-			if err := service.Store.Save(state); err != nil {
-				return Observation{}, fmt.Errorf("persist failed Sandbox %s recovery epoch: %w", state.Sandbox.ID, err)
-			}
-			logger := service.Logger
-			if logger == nil {
-				logger = slog.Default()
-			}
-			logger.ErrorContext(ctx, "accepted Sandbox cold boot failed", "sandboxId", state.Sandbox.ID, "error", bootErr)
 			states[index] = state
 			continue
 		}
@@ -160,11 +166,115 @@ func (service Service) Reconcile(ctx context.Context, desired protocol.DesiredSt
 			return Observation{}, err
 		}
 		if err := service.Store.Save(state); err != nil {
+			_ = listener.Close()
+			_ = service.Runtime.Destroy(context.WithoutCancel(ctx), string(state.Sandbox.ID))
 			return Observation{}, fmt.Errorf("persist running Sandbox %s recovery epoch: %w", state.Sandbox.ID, err)
+		}
+		state, err = service.acceptGuest(ctx, state, envelope, listener)
+		if err != nil {
+			return Observation{}, err
 		}
 		states[index] = state
 	}
 	return observationFromStates(states), nil
+}
+
+func (service Service) resolveEnvelope(state AcceptedState) (sandboxrecovery.Envelope, error) {
+	envelope, err := service.Envelopes.Resolve(state.Sandbox.ID)
+	if err != nil {
+		return sandboxrecovery.Envelope{}, fmt.Errorf("resolve accepted Sandbox %s recovery envelope: %w", state.Sandbox.ID, err)
+	}
+	if envelope.ConfiguredTemplateRevisionID != state.Sandbox.TemplateRevisionID {
+		return sandboxrecovery.Envelope{}, fmt.Errorf("accepted Sandbox %s Template revision differs from recovery envelope", state.Sandbox.ID)
+	}
+	return envelope, nil
+}
+
+func (service Service) acceptGuest(
+	ctx context.Context,
+	state AcceptedState,
+	envelope sandboxrecovery.Envelope,
+	listener GuestListener,
+) (AcceptedState, error) {
+	timeout := service.GuestHandshakeTimeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	handshakeContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	client, err := listener.Accept(handshakeContext)
+	if err == nil {
+		var hello protocol.GuestHello
+		hello, err = client.Handshake(handshakeContext, state.Sandbox.ID)
+		if err == nil {
+			err = guest.ValidateHello(hello, guest.HelloExpectation{
+				SandboxID:                    state.Sandbox.ID,
+				AgentVersion:                 envelope.GuestVersion,
+				PreparedImageRevision:        envelope.PreparedImageRevision,
+				ConfiguredTemplateRevisionID: envelope.ConfiguredTemplateRevisionID,
+			})
+		}
+		if err == nil {
+			closeErr := listener.Close()
+			if closeErr != nil {
+				err = fmt.Errorf("close recovered Guest listener: %w", closeErr)
+			} else {
+				current := currentEpoch(state)
+				if current == nil {
+					_ = client.Close()
+					return AcceptedState{}, errors.New("recovered Guest execution epoch disappeared")
+				}
+				current.State = "running"
+				state.Attempt.State = "running"
+				state.Sandbox.ObservedLifecycle = "configuring-guest"
+				state.Sandbox.GuestBootID = &hello.GuestBootID
+				if err := replaceCurrentEpoch(&state, *current); err != nil {
+					_ = client.Close()
+					return AcceptedState{}, err
+				}
+				if saveErr := service.Store.Save(state); saveErr != nil {
+					_ = client.Close()
+					destroyErr := service.Runtime.Destroy(context.WithoutCancel(ctx), string(state.Sandbox.ID))
+					return service.failRecovery(ctx, state, errors.Join(
+						fmt.Errorf("persist connected Guest for Sandbox %s: %w", state.Sandbox.ID, saveErr),
+						destroyErr,
+					))
+				}
+				service.GuestSessions.Replace(state.Sandbox.ID, client)
+				return state, nil
+			}
+		}
+		_ = client.Close()
+	}
+	closeErr := listener.Close()
+	destroyErr := service.Runtime.Destroy(context.WithoutCancel(ctx), string(state.Sandbox.ID))
+	return service.failRecovery(ctx, state, errors.Join(fmt.Errorf("recover Guest connection: %w", err), closeErr, destroyErr))
+}
+
+func (service Service) failRecovery(ctx context.Context, state AcceptedState, cause error) (AcceptedState, error) {
+	service.GuestSessions.Replace(state.Sandbox.ID, nil)
+	current := currentEpoch(state)
+	if current == nil {
+		return AcceptedState{}, errors.New("failed recovery execution epoch disappeared")
+	}
+	now := service.nowTimestamp()
+	current.State = "failed"
+	current.EndedAt = &now
+	state.Attempt.State = "failed"
+	state.Attempt.EndedAt = &now
+	state.Sandbox.ObservedLifecycle = "failed"
+	if err := replaceCurrentEpoch(&state, *current); err != nil {
+		return AcceptedState{}, err
+	}
+	if err := service.Store.Save(state); err != nil {
+		return AcceptedState{}, fmt.Errorf("persist failed Sandbox %s recovery epoch: %w", state.Sandbox.ID, err)
+	}
+	logger := service.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.ErrorContext(ctx, "accepted Sandbox recovery failed", "sandboxId", state.Sandbox.ID, "error", cause)
+	return state, nil
 }
 
 func (service Service) mintSuccessor(state AcceptedState) (AcceptedState, error) {

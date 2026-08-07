@@ -61,10 +61,13 @@ func (machine FirecrackerMachine) BootAndRun(
 	if err != nil {
 		return BootEvidence{}, err
 	}
-	if hello.AgentVersion != expected.GuestVersion ||
-		hello.PreparedImageRevision != string(expected.PreparedImageRevision) ||
-		hello.ConfiguredTemplateRevisionID != expected.ConfiguredTemplateRevisionID {
-		return BootEvidence{}, errors.New("GuestHello does not match the Sandbox exercise identity")
+	if err := guest.ValidateHello(hello, guest.HelloExpectation{
+		SandboxID:                    expected.SandboxID,
+		AgentVersion:                 expected.GuestVersion,
+		PreparedImageRevision:        expected.PreparedImageRevision,
+		ConfiguredTemplateRevisionID: expected.ConfiguredTemplateRevisionID,
+	}); err != nil {
+		return BootEvidence{}, err
 	}
 	output := make([]protocol.SandboxCommandOutput, 0)
 	commandContext, cancelCommand := context.WithTimeout(ctx, command.Timeout+5*time.Second)
