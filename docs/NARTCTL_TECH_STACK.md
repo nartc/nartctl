@@ -1555,7 +1555,9 @@ creates a draft release
 whose new tag targets the exact verified commit, uploads the complete matrix,
 verifies that tag resolution, and then publishes. Enable GitHub release
 immutability for the repository. The workflow never edits an already published
-release. `docs/RELEASING.md` is the operator runbook.
+release. An interrupted draft is recoverable only when its target commit equals
+the exact `main` commit selected by the new dispatch; an older ancestor is not a
+valid recovery source. `docs/RELEASING.md` is the operator runbook.
 
 The initial asset matrix is:
 

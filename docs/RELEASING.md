@@ -42,9 +42,9 @@ The workflow:
 1. captures the exact `main` commit selected by the dispatch;
 2. finds the highest reachable stable `vX.Y.Z` tag and calculates the requested
    next version;
-3. detects a complete draft for that version and, when present, downloads its
-   assets with authenticated size and SHA-256 verification before selecting the
-   draft's exact source commit;
+3. detects a complete draft for that version and resumes it only when its source
+   is the exact `main` commit selected by this dispatch, then downloads its
+   assets with authenticated size and SHA-256 verification;
 4. requires a successful `CI` push run on `main` for the exact selected source
    commit;
 5. rejects an empty release, malformed history, dirty checkout, or version which
@@ -55,8 +55,8 @@ The workflow:
    joins them with the macOS-built application assets, or verifies the recovered
    matrix, including the calculated version and selected commit embedded in
    binary and closed container-label metadata;
-8. confirms that the workflow commit is still the tip of remote `main` and that
-   a recovered source is its ancestor;
+8. confirms that the workflow commit and any recovered source are still the
+   exact tip of remote `main`;
 9. rejects an existing published release or an unrelated tag with the calculated
    version;
 10. creates a draft release targeting the exact commit and uploads every verified
@@ -91,14 +91,15 @@ all describe the current exact commit.
 
 If publication fails after GitHub has created a draft release, rerun the same
 release increment from `main`. The workflow recognizes only a complete draft
-with the calculated version, downloads every asset, and verifies the remote
-size and SHA-256 digest before checking out the draft's source commit. It then
+with the calculated version whose target commit is identical to the current
+dispatch's selected `main` commit. It downloads every asset and verifies the
+remote size and SHA-256 digest before checking out that exact source. It then
 regenerates the release notes and verifies the downloaded binaries against that
 source. The publisher resumes only when the draft's version, target commit,
 release notes, asset names, byte sizes, and SHA-256 digests all match. It accepts
-an existing tag only when that tag points directly to the same commit. Any
-mismatch stops the release without deleting, replacing, or retagging GitHub
-state.
+an existing tag only when that tag points directly to the same commit. A draft
+from an older `main` commit is never promoted by a later dispatch. Any mismatch
+stops the release without deleting, replacing, or retagging GitHub state.
 
 ## Release notes
 

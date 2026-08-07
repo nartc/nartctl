@@ -1567,15 +1567,20 @@ The release and live proof order is:
 
 For the planned protocol-7 release, install and register the reviewed revision:
 
+`v0.10.0` was published from a complete draft belonging to the earlier
+`b25c3f6` source and therefore does not contain the protocol-7 WorkOrder slice.
+Release recovery now requires the draft source to equal the dispatch's selected
+`main` commit. `v0.10.1` is the first installable release for this proof.
+
 ```sh
 NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
-  mise run install:m5 -- v0.10.0
+  mise run install:m5 -- v0.10.1
 
 NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" \
-  mise run install:host -- tower v0.10.0
+  mise run install:host -- tower v0.10.1
 
 nartctl environment register \
-  /Users/nartc/code/github/nartc/nartctl/deploy/environments/debian-13-slim-v0.10.0.json
+  /Users/nartc/code/github/nartc/nartctl/deploy/environments/debian-13-slim-v0.10.1.json
 
 nartctl image build \
   --environment-revision-id a84ffcef-3680-4c68-af68-0ce388c5b2e6 \

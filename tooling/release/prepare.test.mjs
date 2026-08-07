@@ -50,7 +50,7 @@ const draftRelease = (assets, overrides = {}) => ({
 	draft: true,
 	name: tag,
 	tag_name: tag,
-	target_commitish: draftCommit,
+	target_commitish: commit,
 	...overrides,
 });
 
@@ -95,7 +95,22 @@ describe("release source preparation", () => {
 					request: async () =>
 						jsonResponse([{ ...draftRelease(releaseAssets()), draft: false }]),
 				}),
-			).rejects.toThrow("unexpected identity or state");
+			).rejects.toThrow("exact selected main commit");
+		});
+	});
+
+	it("refuses to recover a complete draft from an older main commit", async () => {
+		await withReleaseRoot(async (releaseRoot) => {
+			await expect(
+				prepare({
+					releaseRoot,
+					request: async () =>
+						jsonResponse([
+							draftRelease(releaseAssets(), { target_commitish: draftCommit }),
+						]),
+				}),
+			).rejects.toThrow("exact selected main commit");
+			expect(readdirSync(releaseRoot)).toEqual([]);
 		});
 	});
 
@@ -117,7 +132,7 @@ describe("release source preparation", () => {
 
 			const source = await prepare({ releaseRoot, request });
 
-			expect(source).toEqual({ commit: draftCommit, resuming: true });
+			expect(source).toEqual({ commit, resuming: true });
 			expect(readdirSync(releaseRoot).sort()).toEqual([...assetNames].sort());
 			for (const asset of assets) {
 				expect(readFileSync(join(releaseRoot, asset.metadata.name))).toEqual(asset.body);

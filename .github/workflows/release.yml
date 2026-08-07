@@ -223,7 +223,6 @@ jobs:
         env:
           NARTCTL_CANDIDATE_COMMIT: ${{ steps.candidate.outputs.commit }}
           NARTCTL_RELEASE_COMMIT: ${{ steps.plan.outputs.commit }}
-          NARTCTL_RESUMING: ${{ steps.source.outputs.resuming }}
           NARTCTL_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           git fetch --no-tags origin main
@@ -231,11 +230,7 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$NARTCTL_RELEASE_COMMIT"
           test "$NARTCTL_SOURCE_COMMIT" = "$NARTCTL_RELEASE_COMMIT"
-          if [ "$NARTCTL_RESUMING" = "true" ]; then
-            git merge-base --is-ancestor "$NARTCTL_RELEASE_COMMIT" "$GITHUB_SHA"
-          else
-            test "$NARTCTL_RELEASE_COMMIT" = "$GITHUB_SHA"
-          fi
+          test "$NARTCTL_RELEASE_COMMIT" = "$GITHUB_SHA"
       - name: Publish immutable release with generated notes
         env:
           GITHUB_TOKEN: ${{ secrets.NARTCTL_RELEASE_TOKEN }}

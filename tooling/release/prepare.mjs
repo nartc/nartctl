@@ -65,9 +65,12 @@ export const prepareReleaseSource = async ({
 		draft?.draft !== true ||
 		draft.name !== tag ||
 		!Array.isArray(draft.assets) ||
-		!commitPattern.test(draft.target_commitish)
+		!commitPattern.test(draft.target_commitish) ||
+		draft.target_commitish !== commit
 	) {
-		throw new Error(`Refusing to resume release ${tag} with unexpected identity or state`);
+		throw new Error(
+			`Refusing to resume release ${tag} unless its source is the exact selected main commit`,
+		);
 	}
 
 	const expectedNames = expectedReleaseAssets(tag);
