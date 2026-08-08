@@ -1,4 +1,4 @@
 {
-	"protocolVersion": 7,
-	"maxEncodedMessageBytes": 1048576
+	"protocolVersion": 8,
+	"maxEncodedMessageBytes": 8388608
 }

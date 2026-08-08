@@ -9,6 +9,7 @@ import {
 	ExecutionEpoch,
 	ExecutionEpochId,
 	FencingToken,
+	GitCommit,
 	GuestRequestId,
 	HostId,
 	IncarnationId,
@@ -29,7 +30,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -186,6 +187,62 @@ export class WorkOrderCommand extends Schema.Class<WorkOrderCommand>("WorkOrderC
 	maxOutputBytes: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(512 * 1024))),
 }) {}
 
+const GitSshRemote = NonEmptyString.pipe(
+	Schema.check(
+		Schema.isPattern(/^(?:ssh:\/\/[^\s\0]+|[^@\s/:]+@[^\s/:]+:[^\s\0]+)$/, {
+			expected: "an ssh:// or scp-like SSH Git remote",
+		}),
+	),
+);
+const RepositoryBundleBytes = PositiveInteger.pipe(
+	Schema.check(Schema.isLessThanOrEqualTo(4 * 1024 * 1024)),
+);
+const RepositoryBundleBase64 = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(5_592_408)),
+	Schema.check(
+		Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+			expected: "bounded RFC 4648 base64 Git bundle bytes",
+		}),
+	),
+);
+
+export class RepositoryMaterializationIntent extends Schema.Class<RepositoryMaterializationIntent>(
+	"RepositoryMaterializationIntent",
+)({
+	repositorySshUrl: GitSshRemote,
+	baseCommit: GitCommit,
+	bundleDigest: Sha256Digest,
+	bundleSizeBytes: RepositoryBundleBytes,
+	bundleBase64: RepositoryBundleBase64,
+	workspacePath: Schema.Literal("/workspace"),
+}) {}
+
+const RepositoryMaterializationIntentEvidence = RepositoryMaterializationIntent.check(
+	Schema.makeFilter(
+		(repository) => {
+			const padding = repository.bundleBase64.endsWith("==")
+				? 2
+				: repository.bundleBase64.endsWith("=")
+					? 1
+					: 0;
+			return (
+				(repository.bundleBase64.length / 4) * 3 - padding === repository.bundleSizeBytes
+			);
+		},
+		{ expected: "repository bundle bytes matching their declared size" },
+	),
+);
+
+export class RepositoryMaterializationObservation extends Schema.Class<RepositoryMaterializationObservation>(
+	"RepositoryMaterializationObservation",
+)({
+	repositorySshUrl: GitSshRemote,
+	baseCommit: GitCommit,
+	bundleDigest: Sha256Digest,
+	bundleSizeBytes: RepositoryBundleBytes,
+	workspacePath: Schema.Literal("/workspace"),
+}) {}
+
 export class WorkOrderLaunchIntent extends Schema.Class<WorkOrderLaunchIntent>(
 	"WorkOrderLaunchIntent",
 )({
@@ -202,6 +259,7 @@ export class WorkOrderLaunchIntent extends Schema.Class<WorkOrderLaunchIntent>(
 		memoryMiB: PositiveInteger,
 		diskGiB: PositiveInteger,
 	}),
+	repository: Schema.optionalKey(RepositoryMaterializationIntentEvidence),
 	command: WorkOrderCommand,
 }) {}
 
@@ -212,6 +270,7 @@ export class ObservedWorkOrderExecution extends Schema.Class<ObservedWorkOrderEx
 	sandboxId: SandboxId,
 	status: Schema.Literals(["succeeded", "failed"]),
 	guestBootId: Schema.optionalKey(BootId),
+	repository: Schema.optionalKey(RepositoryMaterializationObservation),
 	command: Schema.optionalKey(SandboxCommandObservation),
 	detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
 }) {}
@@ -457,6 +516,9 @@ const DesiredStateEnvelope = DesiredState.check(
 			const workOrderIds = new Set(
 				desired.acceptedWorkOrders.map((workOrder) => workOrder.id),
 			);
+			const workOrders = new Map(
+				desired.acceptedWorkOrders.map((workOrder) => [workOrder.id, workOrder]),
+			);
 			const sandboxes = new Map(desired.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			return (
 				desired.acceptedWorkOrders.every((workOrder) => workOrder.phase === "accepted") &&
@@ -471,10 +533,14 @@ const DesiredStateEnvelope = DesiredState.check(
 					desired.workOrderLaunches.length &&
 				desired.workOrderLaunches.every((launch) => {
 					const sandbox = sandboxes.get(launch.sandboxId);
+					const workOrder = workOrders.get(launch.workOrderId);
 					return (
 						workOrderIds.has(launch.workOrderId) &&
 						sandbox?.workOrderId === launch.workOrderId &&
-						sandbox.templateRevisionId === launch.configuredTemplateRevisionId
+						sandbox.templateRevisionId === launch.configuredTemplateRevisionId &&
+						(launch.repository === undefined ||
+							(launch.repository.repositorySshUrl === workOrder?.repositorySshUrl &&
+								launch.repository.baseCommit === workOrder?.baseCommit))
 					);
 				})
 			);
@@ -603,6 +669,38 @@ export class GuestCommandResult extends Schema.TaggedClass<GuestCommandResult>()
 	},
 ) {}
 
+export class GuestRepositoryMaterializeRequest extends Schema.TaggedClass<GuestRepositoryMaterializeRequest>()(
+	"GuestRepositoryMaterializeRequest",
+	{
+		protocolVersion: ProtocolVersion,
+		requestId: GuestRequestId,
+		sandboxId: SandboxId,
+		repository: RepositoryMaterializationIntentEvidence,
+		timeoutSeconds: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(600))),
+	},
+) {}
+
+export class GuestRepositoryMaterializeResult extends Schema.TaggedClass<GuestRepositoryMaterializeResult>()(
+	"GuestRepositoryMaterializeResult",
+	{
+		protocolVersion: ProtocolVersion,
+		requestId: GuestRequestId,
+		sandboxId: SandboxId,
+		status: Schema.Literals(["succeeded", "failed"]),
+		repository: Schema.optionalKey(RepositoryMaterializationObservation),
+		detail: NonEmptyString.pipe(Schema.check(Schema.isMaxLength(4096))),
+	},
+) {}
+
+const GuestRepositoryMaterializeResultEvidence = GuestRepositoryMaterializeResult.check(
+	Schema.makeFilter(
+		(result) =>
+			(result.status === "succeeded" && result.repository !== undefined) ||
+			(result.status === "failed" && result.repository === undefined),
+		{ expected: "consistent Guest repository materialization evidence" },
+	),
+);
+
 export class HostEvent extends Schema.TaggedClass<HostEvent>()("HostEvent", {
 	protocolVersion: ProtocolVersion,
 	hostId: HostId,
@@ -672,6 +770,8 @@ export const ProtocolMessage = Schema.Union([
 	GuestCommandRequest,
 	GuestCommandOutput,
 	GuestCommandResult,
+	GuestRepositoryMaterializeRequest,
+	GuestRepositoryMaterializeResultEvidence,
 	HostEvent,
 	InputIntent,
 	DialRequest,

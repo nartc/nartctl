@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 
 import { ProtocolMessage } from "./messages.js";
 
-export const MAX_ENCODED_MESSAGE_BYTES = 1024 * 1024;
+export const MAX_ENCODED_MESSAGE_BYTES = 8 * 1024 * 1024;
 
 export class ProtocolDecodeError extends Schema.TaggedErrorClass<ProtocolDecodeError>()(
 	"ProtocolDecodeError",

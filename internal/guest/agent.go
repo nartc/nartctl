@@ -12,11 +12,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nartc/nartctl/internal/protocol"
 )
@@ -24,7 +26,8 @@ import (
 const commandOutputChunkBytes = 64 * 1024
 
 type Agent struct {
-	Hello protocol.GuestHello
+	Hello         protocol.GuestHello
+	RootDirectory string
 }
 
 func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) error {
@@ -56,17 +59,58 @@ func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) err
 		if err != nil {
 			return fmt.Errorf("decode Guest request: %w", err)
 		}
-		request, ok := message.(protocol.GuestCommandRequest)
-		if !ok {
+		switch request := message.(type) {
+		case protocol.GuestCommandRequest:
+			if request.SandboxID != agent.Hello.SandboxID {
+				return errors.New("Guest request Sandbox ID does not match this Guest")
+			}
+			if err := agent.runCommand(ctx, writer, request); err != nil {
+				return err
+			}
+		case protocol.GuestRepositoryMaterializeRequest:
+			if request.SandboxID != agent.Hello.SandboxID {
+				return errors.New("Guest request Sandbox ID does not match this Guest")
+			}
+			if err := agent.materializeRepository(ctx, writer, request); err != nil {
+				return err
+			}
+		default:
 			return fmt.Errorf("unsupported Guest request %T", message)
 		}
-		if request.SandboxID != agent.Hello.SandboxID {
-			return errors.New("Guest request Sandbox ID does not match this Guest")
-		}
-		if err := agent.runCommand(ctx, writer, request); err != nil {
-			return err
-		}
 	}
+}
+
+func (agent Agent) materializeRepository(parent context.Context, writer *frameWriter, request protocol.GuestRepositoryMaterializeRequest) error {
+	ctx, cancel := context.WithTimeout(parent, time.Duration(request.TimeoutSeconds)*time.Second)
+	defer cancel()
+	rootDirectory := agent.RootDirectory
+	if rootDirectory == "" {
+		rootDirectory = "/"
+	}
+	repository, err := materializeRepository(ctx, rootDirectory, request.RequestID, request.Repository)
+	if err != nil {
+		return writer.write(protocol.GuestRepositoryMaterializeResult{
+			Tag: "GuestRepositoryMaterializeResult", ProtocolVersion: protocol.Version,
+			RequestID: request.RequestID, SandboxID: request.SandboxID, Status: "failed",
+			Detail: boundedRepositoryDetail(err.Error()),
+		})
+	}
+	return writer.write(protocol.GuestRepositoryMaterializeResult{
+		Tag: "GuestRepositoryMaterializeResult", ProtocolVersion: protocol.Version,
+		RequestID: request.RequestID, SandboxID: request.SandboxID, Status: "succeeded",
+		Repository: &repository, Detail: "repository bundle materialized at the exact base commit",
+	})
+}
+
+func boundedRepositoryDetail(detail string) string {
+	if len(detail) <= 4096 {
+		return detail
+	}
+	end := 4096
+	for end > 0 && !utf8.ValidString(detail[:end]) {
+		end--
+	}
+	return detail[:end]
 }
 
 func (agent Agent) runCommand(parent context.Context, writer *frameWriter, request protocol.GuestCommandRequest) error {
@@ -75,6 +119,9 @@ func (agent Agent) runCommand(parent context.Context, writer *frameWriter, reque
 
 	command := exec.CommandContext(ctx, request.Argv[0], request.Argv[1:]...)
 	command.Dir = request.WorkingDirectory
+	if agent.RootDirectory != "" && agent.RootDirectory != "/" && request.WorkingDirectory != "" {
+		command.Dir = filepath.Join(agent.RootDirectory, strings.TrimPrefix(request.WorkingDirectory, "/"))
+	}
 	command.Env = mergedEnvironment(request.Environment)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.WaitDelay = 5 * time.Second

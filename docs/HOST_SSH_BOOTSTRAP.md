@@ -1658,6 +1658,71 @@ The production proof completed on 2026-08-07/08 with release `v0.11.1`, commit
   mtime epoch `1786147747`, and size `1319`, while the retained Firecracker PID
   remained `233893`.
 
+### Exact repository materialization proof (protocol 8)
+
+The next WorkOrder proof advances from a credentialless command in an empty
+workspace to a verified exact checkout. Use one matched protocol-8 release for
+M5, Tower, Guest, image builder, and a fresh Git-capable base image. The current
+`debian:13-slim` image is not sufficient because it intentionally contains no
+Git. This proof is still networkless and does not require Tower's 1Password
+agent to be unlocked.
+
+The reviewed `v0.12.0` fixture is
+`deploy/environments/buildpack-deps-trixie-scm-v0.12.0.json`. It pins Docker's
+official Linux AMD64 `buildpack-deps:trixie-scm` manifest to
+`sha256:8f6dd7e896309988842cae236958aa8b132a68a8277a1fcb250a3644d54947c5`;
+the mutable tag is documentation only and is never sent to the Host.
+
+From the repository root on M5, create the bundle and request together in an
+untracked temporary directory. Replace `<successful-git-image-build-id>` only
+after the matched base-image build succeeds:
+
+```sh
+repository_work_order_dir="$(mktemp -d /tmp/nartctl-repository-work.XXXXXX)"
+repository_base_commit="$(git rev-parse HEAD)"
+
+git bundle create \
+  "$repository_work_order_dir/repository.bundle" \
+  "$repository_base_commit"
+
+git bundle verify "$repository_work_order_dir/repository.bundle"
+
+jq -n \
+  --arg buildId '<successful-git-image-build-id>' \
+  --arg repositorySshUrl "$(git remote get-url origin)" \
+  --arg baseCommit "$repository_base_commit" \
+  '{
+    baseImageBuildId: $buildId,
+    instruction: "Materialize the exact repository and prove its identity",
+    context: "Networkless bounded Git-bundle proof before Host SSH relay and Pi",
+    repositorySshUrl: $repositorySshUrl,
+    baseCommit: $baseCommit,
+    repositoryBundlePath: "repository.bundle",
+    command: {
+      argv: [
+        "/bin/sh",
+        "-c",
+        "git rev-parse HEAD && git remote get-url origin && test -f .nartctl/repository.json"
+      ],
+      workingDirectory: "/workspace",
+      environment: {},
+      timeoutSeconds: 30,
+      maxOutputBytes: 65536
+    }
+  }' > "$repository_work_order_dir/request.json"
+
+nartctl work submit "$repository_work_order_dir/request.json"
+nartctl work get <work-order-id>
+```
+
+Acceptance requires the returned repository evidence to match the submitted SSH
+origin, base commit, bundle digest and byte size, with no bundle body in the API
+response. The command must exit zero and print the exact base commit followed by
+the original SSH remote. On Tower, `accepted-work.json` must contain the same
+materialization observation, the retained checkout must contain the private
+`.nartctl/repository.json` marker, and replay must not create a second VM,
+materialize again, or reset writable changes.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.

@@ -2,9 +2,12 @@ package workexecution
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -87,21 +90,25 @@ func (*acceptanceCheckingRuntime) ColdBoot(context.Context, runner.SandboxSpec) 
 func (*acceptanceCheckingRuntime) Destroy(context.Context, string) error { return nil }
 
 type workGuestListenerFactory struct {
-	hello   protocol.GuestHello
-	listens int
+	hello         protocol.GuestHello
+	rootDirectory string
+	listens       int
 }
 
 func (factory *workGuestListenerFactory) Listen(runner.SandboxSpec) (workrecovery.GuestListener, error) {
 	factory.listens++
-	return workGuestListener{hello: factory.hello}, nil
+	return workGuestListener{hello: factory.hello, rootDirectory: factory.rootDirectory}, nil
 }
 
-type workGuestListener struct{ hello protocol.GuestHello }
+type workGuestListener struct {
+	hello         protocol.GuestHello
+	rootDirectory string
+}
 
 func (listener workGuestListener) Accept(context.Context) (*guest.Client, error) {
 	hostConnection, guestConnection := net.Pipe()
 	go func() {
-		_ = (guest.Agent{Hello: listener.hello}).Serve(context.Background(), guestConnection)
+		_ = (guest.Agent{Hello: listener.hello, RootDirectory: listener.rootDirectory}).Serve(context.Background(), guestConnection)
 	}()
 	return guest.NewClient(hostConnection), nil
 }
@@ -130,13 +137,47 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 	}
 	images := &fixedImageResolver{path: sourcePath}
 	runtime := &acceptanceCheckingRuntime{dataDirectory: root}
-	intent, desired := workDesiredFixture(root)
+	guestRoot := filepath.Join(root, "guest")
+	if err := os.MkdirAll(filepath.Join(guestRoot, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repositorySource := filepath.Join(root, "repository-source")
+	if err := os.Mkdir(repositorySource, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runWorkGit(t, repositorySource, "init")
+	runWorkGit(t, repositorySource, "config", "user.name", "nartctl test")
+	runWorkGit(t, repositorySource, "config", "user.email", "nartctl@example.invalid")
+	if err := os.WriteFile(filepath.Join(repositorySource, "proof.txt"), []byte("nartctl-work-order\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runWorkGit(t, repositorySource, "add", "proof.txt")
+	runWorkGit(t, repositorySource, "commit", "-m", "base")
+	baseCommit := strings.TrimSpace(runWorkGit(t, repositorySource, "rev-parse", "HEAD"))
+	bundlePath := filepath.Join(root, "repository.bundle")
+	runWorkGit(t, repositorySource, "bundle", "create", bundlePath, "HEAD")
+	bundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleDigest := sha256.Sum256(bundle)
+	intent, desired := workDesiredFixture("/workspace")
+	desired.AcceptedWorkOrders[0].BaseCommit = protocol.GitCommit(baseCommit)
+	intent.Repository = &protocol.RepositoryMaterializationIntent{
+		RepositorySSHURL: desired.AcceptedWorkOrders[0].RepositorySSHURL,
+		BaseCommit:       protocol.GitCommit(baseCommit),
+		BundleDigest:     protocol.Sha256Digest(fmt.Sprintf("sha256:%x", bundleDigest[:])),
+		BundleSizeBytes:  uint64(len(bundle)), BundleBase64: base64.StdEncoding.EncodeToString(bundle),
+		WorkspacePath: "/workspace",
+	}
+	intent.Command.Argv = []string{"/bin/sh", "-c", "cat proof.txt"}
+	desired.WorkOrderLaunches[0] = intent
 	listeners := &workGuestListenerFactory{hello: protocol.GuestHello{
 		Tag: "GuestHello", ProtocolVersion: protocol.Version, SandboxID: intent.SandboxID,
 		GuestBootID: "15151515-1515-4515-8515-151515151515", AgentVersion: intent.GuestVersion,
 		PreparedImageRevision:        string(intent.PreparedImageRevision),
 		ConfiguredTemplateRevisionID: intent.ConfiguredTemplateRevisionID,
-	}}
+	}, rootDirectory: guestRoot}
 	sessions := workrecovery.NewGuestSessionRegistry()
 	service := Service{
 		HostID: workHostID, DataDirectory: root, KernelImagePath: kernelPath,
@@ -162,6 +203,13 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 	if runtime.creates != 1 || listeners.listens != 1 || images.calls != 1 {
 		t.Fatalf("unexpected launch counts: runtime=%d listeners=%d images=%d", runtime.creates, listeners.listens, images.calls)
 	}
+	accepted, err := service.Store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 1 || accepted[0].Repository == nil || !reflect.DeepEqual(accepted[0].Repository, observed[0].Repository) {
+		t.Fatalf("repository materialization was not durably accepted: %+v", accepted)
+	}
 	if usage := ledger.Snapshot(); usage.ActiveVMs != 1 || usage.AllocatedVCPUs != 2 || usage.AllocatedMemoryMiB != 2048 {
 		t.Fatalf("WorkOrder capacity was not retained: %+v", usage)
 	}
@@ -182,6 +230,17 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 		t.Fatalf("terminal WorkOrder result was not replayed exactly: %+v", replayed)
 	}
 	sessions.Replace(intent.SandboxID, nil)
+}
+
+func runWorkGit(t *testing.T, directory string, arguments ...string) string {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", directory}, arguments...)...)
+	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %q failed: %v\n%s", arguments, err, output)
+	}
+	return string(output)
 }
 
 func workDesiredFixture(workingDirectory string) (protocol.WorkOrderLaunchIntent, protocol.DesiredState) {

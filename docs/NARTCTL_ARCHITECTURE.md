@@ -2859,6 +2859,27 @@ through desired-state reconciliation. `nartctl work get <id>` reads the same
 Controller projection. Repeated desired state or Controller reads replay the
 immutable result without launching a second VM or command.
 
+Protocol version 8 adds the first exact repository-context step without
+claiming that private Git networking or the coding harness is complete. A
+WorkOrder submission names a reviewed local Git bundle, and the CLI reads that
+file relative to the request, bounds it to 4 MiB, and sends its exact size,
+SHA-256 digest, and base64 bytes to the loopback Controller. The Controller
+validates the SSH origin, exact base commit, bytes, size, and digest before
+atomically storing them in the immutable launch. Owner-facing submit/get
+responses intentionally omit the bundle bytes and return only repository,
+commit, digest, size, and workspace evidence.
+
+Before the reviewed workload runs, the Host asks the Guest to verify the bundle
+inside a private bare repository, clone it into `/workspace`, check out the
+exact base commit, and restore the submitted SSH origin. The Guest durably
+records `.nartctl/repository.json`; the Host records the matching
+materialization evidence in `accepted-work.json` before advancing to the
+workload. Exact replay verifies the marker, commit object, and origin but does
+not reset later writable checkout changes. The Guest removes its transient
+bundle after publication. This slice is deliberately networkless: the selected
+base image must already contain Git, and Host SSH-agent relay, fetch/push,
+Template Init/readiness, protected inputs, and Pi remain later capabilities.
+
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
 accepts only a `GuestHello` whose Sandbox, Guest release, prepared-image
@@ -2867,9 +2888,10 @@ envelope. The first validated Guest boot ID is captured as observation. A
 validated connection is retained by the running Host process and the Sandbox
 advances to `configuring-guest`; an identity mismatch or handshake deadline
 fails the recovery and stops the VM. This proves durable fencing, Firecracker
-cold boot, and Guest reconnect. Protocol version 7 now writes the initial Host
-acceptance and runs one credentialless infrastructure workload; repository
-materialization, Template Init/readiness, protected inputs, HarnessSession
+cold boot, and Guest reconnect. At the protocol-version-7 boundary, the Host
+writes the initial acceptance and runs one credentialless infrastructure
+workload; protocol version 8 then adds the bounded repository materialization
+described above. Template Init/readiness, protected inputs, HarnessSession
 execution/resume, superseded-harness termination, VMM adoption, and destructive
 recovery actions remain later increments. Host operations and input intents are
 idempotent. Host events are sequenced,
@@ -2955,6 +2977,12 @@ Each phase ends with a real operator path and a recovery test.
   readiness against the real accepted WorkOrder path. Recovery prototypes may
   establish contracts before this point, but they do not advance beyond what
   the launch path can produce and exercise.
+- After the real WorkOrder and recovery boundaries are proven, add one bounded
+  exact-repository materialization step: Controller-validated Git bundle input,
+  Guest verification and exact checkout under `/workspace`, durable Host
+  evidence, and idempotent replay that preserves subsequent writable changes.
+  This is the bridge into Environment/Template and coding-harness work; it does
+  not substitute for the Host SSH relay or claim arbitrary network clone.
 
 ### Phase 2 — real vfkit vertical slice on m2
 
@@ -2978,6 +3006,8 @@ Each phase ends with a real operator path and a recovery test.
   credentials, pinned base-image/`known_hosts` verification, Host identity
   readiness, scrub/canary checks, and atomic image manifest publication.
 - Implement Init marker, Workload, readiness, and Host filesystem layout.
+- Consume the already-proven bounded WorkOrder repository materialization
+  contract rather than redefining source transport during Prepare.
 
 ### Phase 4 — Pi-compatible autonomous coding work
 

@@ -24,12 +24,13 @@ const (
 // AcceptedState is the exact execution ownership a Host durably accepted. It
 // deliberately excludes credentials and mutable Controller-only policy.
 type AcceptedState struct {
-	SchemaVersion int                       `json:"schemaVersion"`
-	WorkOrder     protocol.WorkOrder        `json:"workOrder"`
-	AgentRun      protocol.AgentRun         `json:"agentRun"`
-	Attempt       protocol.PlacementAttempt `json:"attempt"`
-	Sandbox       protocol.Sandbox          `json:"sandbox"`
-	Epochs        []protocol.ExecutionEpoch `json:"epochs"`
+	SchemaVersion int                                            `json:"schemaVersion"`
+	WorkOrder     protocol.WorkOrder                             `json:"workOrder"`
+	AgentRun      protocol.AgentRun                              `json:"agentRun"`
+	Attempt       protocol.PlacementAttempt                      `json:"attempt"`
+	Sandbox       protocol.Sandbox                               `json:"sandbox"`
+	Epochs        []protocol.ExecutionEpoch                      `json:"epochs"`
+	Repository    *protocol.RepositoryMaterializationObservation `json:"repository,omitempty"`
 }
 
 type AcceptanceStore interface {
@@ -186,6 +187,15 @@ func ValidateAcceptedState(state AcceptedState, hostID protocol.RandomID) error 
 	}
 	if state.Sandbox.TemplateRevisionID != state.WorkOrder.TemplateRevisionID {
 		return errors.New("accepted WorkOrder and Sandbox Template revisions differ")
+	}
+	if state.Repository != nil {
+		if state.Repository.RepositorySSHURL != state.WorkOrder.RepositorySSHURL ||
+			state.Repository.BaseCommit != state.WorkOrder.BaseCommit ||
+			state.Repository.BundleSizeBytes == 0 ||
+			state.Repository.BundleSizeBytes > protocol.MaxRepositoryBundleBytes ||
+			state.Repository.WorkspacePath != "/workspace" {
+			return errors.New("accepted WorkOrder repository materialization identity is invalid")
+		}
 	}
 	if err := protocol.ValidateExecutionOwnership(
 		[]protocol.RandomID{state.WorkOrder.ID},

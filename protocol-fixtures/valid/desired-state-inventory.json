@@ -1,6 +1,6 @@
 {
 	"_tag": "DesiredState",
-	"protocolVersion": 7,
+	"protocolVersion": 8,
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
 	"mode": "inventory",
 	"revision": 0,

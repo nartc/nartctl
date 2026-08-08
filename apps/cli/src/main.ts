@@ -4,12 +4,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
 	makeControllerClient,
 	RegisterEnvironmentRevisionRequest,
-	StartWorkOrderRequest,
 } from "@nartctl/controller-client";
 import { Console, Effect, FileSystem, Schema } from "effect";
 
 import { CliUsageError, parseCliArguments } from "./command.js";
 import { loadCliConfig } from "./config.js";
+import { loadWorkOrder } from "./work-order.js";
 
 const loadEnvironmentRevision = Effect.fn("Cli.loadEnvironmentRevision")(function* (path: string) {
 	const fileSystem = yield* FileSystem.FileSystem;
@@ -30,29 +30,6 @@ const loadEnvironmentRevision = Effect.fn("Cli.loadEnvironmentRevision")(functio
 	}).pipe(
 		Effect.mapError((error) =>
 			CliUsageError.make({ detail: `decode Environment revision ${path}: ${error.message}` }),
-		),
-	);
-});
-
-const loadWorkOrder = Effect.fn("Cli.loadWorkOrder")(function* (path: string) {
-	const fileSystem = yield* FileSystem.FileSystem;
-	const encoded = yield* fileSystem
-		.readFileString(path)
-		.pipe(
-			Effect.mapError((error) =>
-				CliUsageError.make({ detail: `read WorkOrder ${path}: ${error.message}` }),
-			),
-		);
-	const parsed: unknown = yield* Effect.try({
-		try: (): unknown => JSON.parse(encoded),
-		catch: (cause) =>
-			CliUsageError.make({ detail: `parse WorkOrder ${path}: ${String(cause)}` }),
-	});
-	return yield* Schema.decodeUnknownEffect(StartWorkOrderRequest)(parsed, {
-		onExcessProperty: "error",
-	}).pipe(
-		Effect.mapError((error) =>
-			CliUsageError.make({ detail: `decode WorkOrder ${path}: ${error.message}` }),
 		),
 	);
 });

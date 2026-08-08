@@ -29,6 +29,7 @@ import {
 	HostRestartEvidence,
 	ObservedSandboxInventory,
 	ObservedWorkOrderExecution,
+	RepositoryMaterializationObservation,
 	SandboxCommandObservation,
 	WorkOrderCommand,
 	WorkOrderLaunchIntent,
@@ -145,6 +146,21 @@ export class StartWorkOrderRequest extends Schema.Class<StartWorkOrderRequest>(
 	context: Schema.optionalKey(Schema.String),
 	repositorySshUrl: NonEmptyString,
 	baseCommit: GitCommit,
+	repositoryBundle: Schema.Struct({
+		digest: Sha256Digest,
+		sizeBytes: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(4 * 1024 * 1024))),
+		dataBase64: NonEmptyString.pipe(
+			Schema.check(Schema.isMaxLength(5_592_408)),
+			Schema.check(
+				Schema.isPattern(
+					/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
+					{
+						expected: "bounded RFC 4648 base64 Git bundle bytes",
+					},
+				),
+			),
+		),
+	}),
 	command: WorkOrderCommand,
 }) {}
 
@@ -161,7 +177,10 @@ export class ControllerInitialPlacement extends Schema.Class<ControllerInitialPl
 export class ControllerWorkOrderExecution extends Schema.Class<ControllerWorkOrderExecution>(
 	"ControllerWorkOrderExecution",
 )({
-	launch: WorkOrderLaunchIntent,
+	launch: Schema.Struct({
+		...WorkOrderLaunchIntent.fields,
+		repository: Schema.optionalKey(RepositoryMaterializationObservation),
+	}),
 	status: Schema.Literals(["pending", "succeeded", "failed"]),
 	observation: Schema.optionalKey(ObservedWorkOrderExecution),
 	createdAt: Timestamp,

@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,8 +14,9 @@ import (
 )
 
 const (
-	Version                = 7
-	MaxEncodedMessageBytes = 1024 * 1024
+	Version                  = 8
+	MaxEncodedMessageBytes   = 8 * 1024 * 1024
+	MaxRepositoryBundleBytes = 4 * 1024 * 1024
 )
 
 var (
@@ -24,6 +26,7 @@ var (
 	baseImageIDPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	digestImageReferenceRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`)
 	releaseVersionPattern     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$`)
+	gitSSHRemotePattern       = regexp.MustCompile(`^(?:ssh://[^\s\x00]+|[^@\s/:]+@[^\s/:]+:[^\s\x00]+)$`)
 )
 
 type Message interface {
@@ -186,26 +189,45 @@ type WorkOrderCommand struct {
 	MaxOutputBytes   uint64            `json:"maxOutputBytes"`
 }
 
+type RepositoryMaterializationIntent struct {
+	RepositorySSHURL string       `json:"repositorySshUrl"`
+	BaseCommit       GitCommit    `json:"baseCommit"`
+	BundleDigest     Sha256Digest `json:"bundleDigest"`
+	BundleSizeBytes  uint64       `json:"bundleSizeBytes"`
+	BundleBase64     string       `json:"bundleBase64"`
+	WorkspacePath    string       `json:"workspacePath"`
+}
+
+type RepositoryMaterializationObservation struct {
+	RepositorySSHURL string       `json:"repositorySshUrl"`
+	BaseCommit       GitCommit    `json:"baseCommit"`
+	BundleDigest     Sha256Digest `json:"bundleDigest"`
+	BundleSizeBytes  uint64       `json:"bundleSizeBytes"`
+	WorkspacePath    string       `json:"workspacePath"`
+}
+
 type WorkOrderLaunchIntent struct {
-	WorkOrderID                  RandomID         `json:"workOrderId"`
-	SandboxID                    RandomID         `json:"sandboxId"`
-	BaseImageID                  string           `json:"baseImageId"`
-	DiskDigest                   Sha256Digest     `json:"diskDigest"`
-	Platform                     string           `json:"platform"`
-	PreparedImageRevision        RandomID         `json:"preparedImageRevision"`
-	ConfiguredTemplateRevisionID RandomID         `json:"configuredTemplateRevisionId"`
-	GuestVersion                 string           `json:"guestVersion"`
-	Resources                    ResourceRequest  `json:"resources"`
-	Command                      WorkOrderCommand `json:"command"`
+	WorkOrderID                  RandomID                         `json:"workOrderId"`
+	SandboxID                    RandomID                         `json:"sandboxId"`
+	BaseImageID                  string                           `json:"baseImageId"`
+	DiskDigest                   Sha256Digest                     `json:"diskDigest"`
+	Platform                     string                           `json:"platform"`
+	PreparedImageRevision        RandomID                         `json:"preparedImageRevision"`
+	ConfiguredTemplateRevisionID RandomID                         `json:"configuredTemplateRevisionId"`
+	GuestVersion                 string                           `json:"guestVersion"`
+	Resources                    ResourceRequest                  `json:"resources"`
+	Repository                   *RepositoryMaterializationIntent `json:"repository,omitempty"`
+	Command                      WorkOrderCommand                 `json:"command"`
 }
 
 type ObservedWorkOrderExecution struct {
-	WorkOrderID RandomID                   `json:"workOrderId"`
-	SandboxID   RandomID                   `json:"sandboxId"`
-	Status      string                     `json:"status"`
-	GuestBootID *RandomID                  `json:"guestBootId,omitempty"`
-	Command     *SandboxCommandObservation `json:"command,omitempty"`
-	Detail      string                     `json:"detail"`
+	WorkOrderID RandomID                              `json:"workOrderId"`
+	SandboxID   RandomID                              `json:"sandboxId"`
+	Status      string                                `json:"status"`
+	GuestBootID *RandomID                             `json:"guestBootId,omitempty"`
+	Repository  *RepositoryMaterializationObservation `json:"repository,omitempty"`
+	Command     *SandboxCommandObservation            `json:"command,omitempty"`
+	Detail      string                                `json:"detail"`
 }
 
 type ObservedSandboxExercise struct {
@@ -401,6 +423,33 @@ type GuestCommandResult struct {
 
 func (GuestCommandResult) messageTag() string { return "GuestCommandResult" }
 
+type GuestRepositoryMaterializeRequest struct {
+	Tag             string                          `json:"_tag"`
+	ProtocolVersion int                             `json:"protocolVersion"`
+	RequestID       RandomID                        `json:"requestId"`
+	SandboxID       RandomID                        `json:"sandboxId"`
+	Repository      RepositoryMaterializationIntent `json:"repository"`
+	TimeoutSeconds  uint64                          `json:"timeoutSeconds"`
+}
+
+func (GuestRepositoryMaterializeRequest) messageTag() string {
+	return "GuestRepositoryMaterializeRequest"
+}
+
+type GuestRepositoryMaterializeResult struct {
+	Tag             string                                `json:"_tag"`
+	ProtocolVersion int                                   `json:"protocolVersion"`
+	RequestID       RandomID                              `json:"requestId"`
+	SandboxID       RandomID                              `json:"sandboxId"`
+	Status          string                                `json:"status"`
+	Repository      *RepositoryMaterializationObservation `json:"repository,omitempty"`
+	Detail          string                                `json:"detail"`
+}
+
+func (GuestRepositoryMaterializeResult) messageTag() string {
+	return "GuestRepositoryMaterializeResult"
+}
+
 type HostEvent struct {
 	Tag              string            `json:"_tag"`
 	ProtocolVersion  int               `json:"protocolVersion"`
@@ -548,6 +597,16 @@ func Decode(data []byte) (Message, error) {
 		if err == nil {
 			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "exitCode", "timedOut", "outputTruncated")
 		}
+	case "GuestRepositoryMaterializeRequest":
+		message, err = decodeExact[GuestRepositoryMaterializeRequest](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "repository", "timeoutSeconds")
+		}
+	case "GuestRepositoryMaterializeResult":
+		message, err = decodeExact[GuestRepositoryMaterializeResult](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "status", "detail")
+		}
 	case "HostEvent":
 		message, err = decodeExact[HostEvent](data)
 	case "InputIntent":
@@ -660,6 +719,28 @@ func validate(message Message) error {
 		decoded, err := base64.StdEncoding.DecodeString(value.DataBase64)
 		if err != nil || len(decoded) == 0 || len(decoded) > MaxGuestCommandChunkBytes {
 			return errors.New("Guest command output is not nonempty base64 data")
+		}
+	case GuestRepositoryMaterializeRequest:
+		if value.TimeoutSeconds == 0 || value.TimeoutSeconds > 600 {
+			return errors.New("Guest repository materialization timeout is outside the supported range")
+		}
+		return validateRepositoryMaterializationIntent(value.Repository)
+	case GuestRepositoryMaterializeResult:
+		if value.Detail == "" || len(value.Detail) > 4096 {
+			return errors.New("Guest repository materialization detail is invalid")
+		}
+		switch value.Status {
+		case "succeeded":
+			if value.Repository == nil {
+				return errors.New("successful Guest repository materialization is missing evidence")
+			}
+			return validateRepositoryMaterializationObservation(*value.Repository)
+		case "failed":
+			if value.Repository != nil {
+				return errors.New("failed Guest repository materialization contains success evidence")
+			}
+		default:
+			return fmt.Errorf("unsupported Guest repository materialization status %q", value.Status)
 		}
 	case ObservedSnapshot:
 		if err := validateHostRestartEvidence(value.BootID, value.RestartEvidence); err != nil {
@@ -1024,9 +1105,9 @@ func validateObservedSandboxExercise(exercise ObservedSandboxExercise) error {
 }
 
 func validateWorkOrderLaunches(desired DesiredState) error {
-	workOrders := make(map[RandomID]struct{}, len(desired.AcceptedWorkOrders))
+	workOrders := make(map[RandomID]WorkOrder, len(desired.AcceptedWorkOrders))
 	for _, workOrder := range desired.AcceptedWorkOrders {
-		workOrders[workOrder.ID] = struct{}{}
+		workOrders[workOrder.ID] = workOrder
 	}
 	sandboxes := make(map[RandomID]Sandbox, len(desired.Sandboxes))
 	for _, sandbox := range desired.Sandboxes {
@@ -1038,7 +1119,8 @@ func validateWorkOrderLaunches(desired DesiredState) error {
 			return fmt.Errorf("DesiredState repeats WorkOrder launch %s", launch.WorkOrderID)
 		}
 		seen[launch.WorkOrderID] = struct{}{}
-		if _, accepted := workOrders[launch.WorkOrderID]; !accepted {
+		workOrder, accepted := workOrders[launch.WorkOrderID]
+		if !accepted {
 			return fmt.Errorf("WorkOrder launch %s is not accepted", launch.WorkOrderID)
 		}
 		sandbox, present := sandboxes[launch.SandboxID]
@@ -1054,9 +1136,51 @@ func validateWorkOrderLaunches(desired DesiredState) error {
 		if launch.Resources.VCPUs == 0 || launch.Resources.MemoryMiB == 0 || launch.Resources.DiskGiB == 0 {
 			return fmt.Errorf("WorkOrder launch %s resources must be positive", launch.WorkOrderID)
 		}
+		if launch.Repository != nil {
+			if err := validateRepositoryMaterializationIntent(*launch.Repository); err != nil {
+				return fmt.Errorf("WorkOrder launch %s repository is invalid: %w", launch.WorkOrderID, err)
+			}
+			if launch.Repository.RepositorySSHURL != workOrder.RepositorySSHURL || launch.Repository.BaseCommit != workOrder.BaseCommit {
+				return fmt.Errorf("WorkOrder launch %s repository identity differs from its accepted WorkOrder", launch.WorkOrderID)
+			}
+		}
 		if err := validateWorkOrderCommand(launch.Command); err != nil {
 			return fmt.Errorf("WorkOrder launch %s command is invalid: %w", launch.WorkOrderID, err)
 		}
+	}
+	return nil
+}
+
+func validateRepositoryMaterializationIntent(repository RepositoryMaterializationIntent) error {
+	if !gitSSHRemotePattern.MatchString(repository.RepositorySSHURL) {
+		return errors.New("repository remote must use SSH")
+	}
+	if repository.WorkspacePath != "/workspace" {
+		return errors.New("repository workspace path must be /workspace")
+	}
+	if repository.BundleSizeBytes == 0 || repository.BundleSizeBytes > MaxRepositoryBundleBytes {
+		return errors.New("repository bundle size is outside the supported range")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(repository.BundleBase64)
+	if err != nil || uint64(len(decoded)) != repository.BundleSizeBytes {
+		return errors.New("repository bundle bytes do not match their declared size")
+	}
+	digest := sha256.Sum256(decoded)
+	if string(repository.BundleDigest) != fmt.Sprintf("sha256:%x", digest[:]) {
+		return errors.New("repository bundle bytes do not match their declared digest")
+	}
+	return nil
+}
+
+func validateRepositoryMaterializationObservation(repository RepositoryMaterializationObservation) error {
+	if !gitSSHRemotePattern.MatchString(repository.RepositorySSHURL) {
+		return errors.New("repository materialization remote must use SSH")
+	}
+	if repository.WorkspacePath != "/workspace" {
+		return errors.New("repository materialization workspace path must be /workspace")
+	}
+	if repository.BundleSizeBytes == 0 || repository.BundleSizeBytes > MaxRepositoryBundleBytes {
+		return errors.New("repository materialization bundle size is outside the supported range")
 	}
 	return nil
 }
@@ -1117,6 +1241,11 @@ func validateObservedWorkOrderExecutions(observed ObservedSnapshot) error {
 			}
 			if err := validateSandboxCommandObservation(*execution.Command); err != nil {
 				return fmt.Errorf("successful WorkOrder execution command is invalid: %w", err)
+			}
+			if execution.Repository != nil {
+				if err := validateRepositoryMaterializationObservation(*execution.Repository); err != nil {
+					return fmt.Errorf("successful WorkOrder repository materialization is invalid: %w", err)
+				}
 			}
 		case "failed":
 			if execution.Command != nil {

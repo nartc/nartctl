@@ -35,6 +35,11 @@ type CommandResult struct {
 	OutputTruncated bool
 }
 
+type RepositoryMaterialization struct {
+	Intent  protocol.RepositoryMaterializationIntent
+	Timeout time.Duration
+}
+
 type Client struct {
 	connection net.Conn
 	reader     *bufio.Reader
@@ -164,6 +169,60 @@ func (client *Client) RunCommand(ctx context.Context, command Command, onOutput 
 			return CommandResult{}, fmt.Errorf("unexpected Guest command frame %T", message)
 		}
 	}
+}
+
+func (client *Client) MaterializeRepository(ctx context.Context, materialization RepositoryMaterialization) (protocol.RepositoryMaterializationObservation, error) {
+	client.operations.Lock()
+	defer client.operations.Unlock()
+	if client.hello == nil {
+		return protocol.RepositoryMaterializationObservation{}, errors.New("Guest handshake must complete before materializing a repository")
+	}
+	if materialization.Timeout <= 0 || materialization.Timeout%time.Second != 0 || materialization.Timeout > 10*time.Minute {
+		return protocol.RepositoryMaterializationObservation{}, errors.New("Guest repository timeout must be between one second and ten minutes")
+	}
+	requestID, err := newRandomID()
+	if err != nil {
+		return protocol.RepositoryMaterializationObservation{}, err
+	}
+	request := protocol.GuestRepositoryMaterializeRequest{
+		Tag: "GuestRepositoryMaterializeRequest", ProtocolVersion: protocol.Version,
+		RequestID: requestID, SandboxID: client.hello.SandboxID,
+		Repository: materialization.Intent, TimeoutSeconds: uint64(materialization.Timeout / time.Second),
+	}
+	encoded, err := jsonForValidation(request)
+	if err != nil {
+		return protocol.RepositoryMaterializationObservation{}, err
+	}
+	if _, err := protocol.Decode(encoded); err != nil {
+		return protocol.RepositoryMaterializationObservation{}, fmt.Errorf("validate Guest repository request: %w", err)
+	}
+	clearDeadline, err := applyDeadline(ctx, client.connection)
+	if err != nil {
+		return protocol.RepositoryMaterializationObservation{}, err
+	}
+	defer clearDeadline()
+	if err := client.writer.write(request); err != nil {
+		return protocol.RepositoryMaterializationObservation{}, fmt.Errorf("write Guest repository request: %w", err)
+	}
+	encoded, err = readFrame(client.reader)
+	if err != nil {
+		return protocol.RepositoryMaterializationObservation{}, fmt.Errorf("read Guest repository result: %w", err)
+	}
+	message, err := protocol.Decode(encoded)
+	if err != nil {
+		return protocol.RepositoryMaterializationObservation{}, fmt.Errorf("decode Guest repository result: %w", err)
+	}
+	result, ok := message.(protocol.GuestRepositoryMaterializeResult)
+	if !ok {
+		return protocol.RepositoryMaterializationObservation{}, fmt.Errorf("unexpected Guest repository frame %T", message)
+	}
+	if result.RequestID != requestID || result.SandboxID != client.hello.SandboxID {
+		return protocol.RepositoryMaterializationObservation{}, errors.New("Guest repository result subject does not match request")
+	}
+	if result.Status != "succeeded" || result.Repository == nil {
+		return protocol.RepositoryMaterializationObservation{}, errors.New(result.Detail)
+	}
+	return *result.Repository, nil
 }
 
 func (client *Client) Close() error { return client.connection.Close() }

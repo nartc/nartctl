@@ -22,7 +22,11 @@ import {
 	WorkOrder,
 	WorkOrderId,
 } from "@nartctl/domain";
-import { WorkOrderLaunchIntent } from "@nartctl/protocol";
+import {
+	ObservedWorkOrderExecution,
+	RepositoryMaterializationObservation,
+	WorkOrderLaunchIntent,
+} from "@nartctl/protocol";
 import { Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import {
@@ -45,7 +49,7 @@ import {
 } from "./sandbox-exercises.js";
 import {
 	InitialPlacement,
-	PlacedWorkOrder,
+	type PlacedWorkOrder,
 	StartWorkOrderInput,
 	WorkOrderStore,
 } from "./work-orders.js";
@@ -73,7 +77,41 @@ const encodeEnvironment = HttpServerResponse.schemaJson(EnvironmentRevision);
 const encodeBaseImageBuild = HttpServerResponse.schemaJson(BaseImageBuild);
 const encodeSandboxExercise = HttpServerResponse.schemaJson(SandboxExercise);
 const encodeHostRecovery = HttpServerResponse.schemaJson(HostRecoveryResponse);
-const encodePlacedWorkOrder = HttpServerResponse.schemaJson(PlacedWorkOrder);
+const UserApiWorkOrderExecution = Schema.Struct({
+	launch: Schema.Struct({
+		...WorkOrderLaunchIntent.fields,
+		repository: Schema.optionalKey(RepositoryMaterializationObservation),
+	}),
+	status: Schema.Literals(["pending", "succeeded", "failed"]),
+	observation: Schema.optionalKey(ObservedWorkOrderExecution),
+	createdAt: Timestamp,
+	updatedAt: Timestamp,
+});
+const UserApiPlacedWorkOrder = Schema.Struct({
+	placement: InitialPlacement,
+	execution: UserApiWorkOrderExecution,
+});
+const encodePlacedWorkOrder = HttpServerResponse.schemaJson(UserApiPlacedWorkOrder);
+const redactRepositoryBundle = (placed: PlacedWorkOrder) => ({
+	placement: placed.placement,
+	execution: {
+		...placed.execution,
+		launch: {
+			...placed.execution.launch,
+			...(placed.execution.launch.repository === undefined
+				? {}
+				: {
+						repository: RepositoryMaterializationObservation.make({
+							repositorySshUrl: placed.execution.launch.repository.repositorySshUrl,
+							baseCommit: placed.execution.launch.repository.baseCommit,
+							bundleDigest: placed.execution.launch.repository.bundleDigest,
+							bundleSizeBytes: placed.execution.launch.repository.bundleSizeBytes,
+							workspacePath: placed.execution.launch.repository.workspacePath,
+						}),
+					}),
+		},
+	},
+});
 const encodeError = HttpServerResponse.schemaJson(UserApiErrorResponse);
 const decodeTimestamp = Schema.decodeUnknownEffect(Timestamp);
 const decodeBaseImageBuildId = Schema.decodeUnknownEffect(BaseImageBuildId);
@@ -335,13 +373,22 @@ const startWorkOrder = Effect.gen(function* () {
 		configuredTemplateRevisionId: templateRevisionId,
 		guestVersion: build.guestVersion,
 		resources: build.resources,
+		repository: {
+			repositorySshUrl: input.repositorySshUrl,
+			baseCommit: input.baseCommit,
+			bundleDigest: input.repositoryBundle.digest,
+			bundleSizeBytes: input.repositoryBundle.sizeBytes,
+			bundleBase64: input.repositoryBundle.dataBase64,
+			workspacePath: "/workspace",
+		},
 		command: input.command,
 	});
 	const workOrders = yield* WorkOrderStore;
 	yield* workOrders.commitInitialPlacement(placement, launch, timestamp);
-	return yield* encodePlacedWorkOrder(yield* workOrders.getPlacedWorkOrder(workOrderId), {
-		status: 202,
-	});
+	return yield* encodePlacedWorkOrder(
+		redactRepositoryBundle(yield* workOrders.getPlacedWorkOrder(workOrderId)),
+		{ status: 202 },
+	);
 }).pipe(
 	Effect.catchTag("SchemaError", () => errorResponse(400, "request body is invalid")),
 	Effect.catchTag("HttpServerError", () => errorResponse(400, "request body is invalid")),
@@ -375,10 +422,8 @@ const getWorkOrder = Effect.gen(function* () {
 	);
 	const workOrders = yield* WorkOrderStore;
 	return yield* encodePlacedWorkOrder(
-		yield* workOrders.getPlacedWorkOrder(parameters.workOrderId),
-		{
-			status: 200,
-		},
+		redactRepositoryBundle(yield* workOrders.getPlacedWorkOrder(parameters.workOrderId)),
+		{ status: 200 },
 	);
 }).pipe(
 	Effect.catchTag("SchemaError", () => errorResponse(400, "WorkOrder ID is invalid")),

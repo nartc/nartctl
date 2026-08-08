@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -11,7 +13,9 @@ import {
 	NonEmptyString,
 	NonNegativeInteger,
 	PlacementAttempt,
+	PositiveInteger,
 	Sandbox,
+	Sha256Digest,
 	Timestamp,
 	validateAgentRunRelationships,
 	validateHostRecoveryEpoch,
@@ -36,12 +40,45 @@ export class InitialPlacement extends Schema.Class<InitialPlacement>("InitialPla
 	initialEpoch: ExecutionEpoch,
 }) {}
 
+const GitSshRemote = NonEmptyString.pipe(
+	Schema.check(
+		Schema.isPattern(/^(?:ssh:\/\/[^\s\0]+|[^@\s/:]+@[^\s/:]+:[^\s\0]+)$/, {
+			expected: "an ssh:// or scp-like SSH Git remote",
+		}),
+	),
+);
+
+const RepositoryBundleInput = Schema.Struct({
+	digest: Sha256Digest,
+	sizeBytes: PositiveInteger.pipe(Schema.check(Schema.isLessThanOrEqualTo(4 * 1024 * 1024))),
+	dataBase64: NonEmptyString.pipe(
+		Schema.check(Schema.isMaxLength(5_592_408)),
+		Schema.check(
+			Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+				expected: "bounded RFC 4648 base64 Git bundle bytes",
+			}),
+		),
+	),
+}).check(
+	Schema.makeFilter(
+		(bundle) => {
+			const decoded = Buffer.from(bundle.dataBase64, "base64");
+			return (
+				decoded.length === bundle.sizeBytes &&
+				`sha256:${createHash("sha256").update(decoded).digest("hex")}` === bundle.digest
+			);
+		},
+		{ expected: "repository bundle bytes matching their declared size and SHA-256 digest" },
+	),
+);
+
 export class StartWorkOrderInput extends Schema.Class<StartWorkOrderInput>("StartWorkOrderInput")({
 	baseImageBuildId: BaseImageBuildId,
 	instruction: NonEmptyString,
 	context: Schema.optionalKey(Schema.String),
-	repositorySshUrl: NonEmptyString,
+	repositorySshUrl: GitSshRemote,
 	baseCommit: GitCommit,
+	repositoryBundle: RepositoryBundleInput,
 	command: WorkOrderCommand,
 }) {}
 
@@ -215,7 +252,35 @@ const validateLaunch = Effect.fn("WorkOrderStore.validateLaunch")(function* (
 			detail: "WorkOrder launch identity does not match its initial placement",
 		});
 	}
+	if (
+		launch.repository !== undefined &&
+		(launch.repository.repositorySshUrl !== placement.workOrder.repositorySshUrl ||
+			launch.repository.baseCommit !== placement.workOrder.baseCommit)
+	) {
+		return yield* WorkOrderOwnershipConflict.make({
+			detail: "WorkOrder launch repository identity does not match its initial placement",
+		});
+	}
 });
+
+const repositoryObservationMatchesLaunch = (
+	launch: WorkOrderLaunchIntent,
+	observation: ObservedWorkOrderExecution,
+) => {
+	const expected = launch.repository;
+	const actual = observation.repository;
+	if (actual === undefined) {
+		return observation.status === "failed" || expected === undefined;
+	}
+	return (
+		expected !== undefined &&
+		expected.repositorySshUrl === actual.repositorySshUrl &&
+		expected.baseCommit === actual.baseCommit &&
+		expected.bundleDigest === actual.bundleDigest &&
+		expected.bundleSizeBytes === actual.bundleSizeBytes &&
+		expected.workspacePath === actual.workspacePath
+	);
+};
 
 export interface HostWorkOrderDesiredState {
 	readonly revision: number;
@@ -735,6 +800,16 @@ export const WorkOrderStoreLive = Layer.effect(
 									) {
 										return yield* WorkOrderOwnershipConflict.make({
 											detail: `Host ${hostId} reported WorkOrder execution with mismatched ownership`,
+										});
+									}
+									if (
+										!repositoryObservationMatchesLaunch(
+											placed.execution.launch,
+											execution,
+										)
+									) {
+										return yield* WorkOrderOwnershipConflict.make({
+											detail: `Host ${hostId} reported WorkOrder repository evidence that differs from its immutable launch`,
 										});
 									}
 									if (placed.execution.status !== "pending") {

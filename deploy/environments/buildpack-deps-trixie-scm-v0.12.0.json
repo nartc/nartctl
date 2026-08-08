@@ -1,0 +1,15 @@
+{
+	"environmentId": "31ae2c88-6010-4db2-859a-a6f8b9d6f983",
+	"revisionId": "76450423-12e7-49db-984e-64024c1ebb2b",
+	"revision": 1,
+	"name": "buildpack-deps-trixie-scm",
+	"variants": [
+		{
+			"platform": "linux-amd64-firecracker-v1",
+			"baseImageSource": "docker.io/library/buildpack-deps",
+			"baseImageDigest": "sha256:8f6dd7e896309988842cae236958aa8b132a68a8277a1fcb250a3644d54947c5",
+			"guestVersion": "v0.12.0",
+			"preparation": []
+		}
+	]
+}

@@ -172,6 +172,36 @@ func (service *Service) execute(ctx context.Context, intent protocol.WorkOrderLa
 			return observation, failed, persistErr
 		}
 	}
+	if intent.Repository != nil {
+		if state.Repository == nil {
+			state.Sandbox.ObservedLifecycle = "materializing-inputs"
+			if err := service.Store.Save(state); err != nil {
+				return protocol.ObservedWorkOrderExecution{}, state, fmt.Errorf("persist repository materialization boundary: %w", err)
+			}
+			materializationContext, cancel := context.WithTimeout(ctx, 125*time.Second)
+			repository, materializeErr := client.MaterializeRepository(materializationContext, guest.RepositoryMaterialization{
+				Intent: *intent.Repository, Timeout: 120 * time.Second,
+			})
+			cancel()
+			if materializeErr != nil {
+				observation, failed, persistErr := service.fail(state, intent, fmt.Errorf("materialize WorkOrder repository: %w", materializeErr), state.Sandbox.GuestBootID, nil)
+				return observation, failed, persistErr
+			}
+			if err := matchRepositoryMaterialization(*intent.Repository, repository); err != nil {
+				observation, failed, persistErr := service.fail(state, intent, err, state.Sandbox.GuestBootID, nil)
+				return observation, failed, persistErr
+			}
+			state.Repository = &repository
+			state.Sandbox.ObservedLifecycle = "starting-workload"
+			if err := service.Store.Save(state); err != nil {
+				return protocol.ObservedWorkOrderExecution{}, state, fmt.Errorf("persist repository materialization evidence: %w", err)
+			}
+		} else if err := matchRepositoryMaterialization(*intent.Repository, *state.Repository); err != nil {
+			return protocol.ObservedWorkOrderExecution{}, state, fmt.Errorf("accepted repository materialization conflicts with launch: %w", err)
+		}
+	} else if state.Repository != nil {
+		return protocol.ObservedWorkOrderExecution{}, state, errors.New("accepted repository materialization has no launch intent")
+	}
 	output := make([]protocol.SandboxCommandOutput, 0)
 	commandContext, cancel := context.WithTimeout(ctx, time.Duration(intent.Command.TimeoutSeconds+5)*time.Second)
 	defer cancel()
@@ -209,10 +239,14 @@ func (service *Service) execute(ctx context.Context, intent protocol.WorkOrderLa
 	if err := service.Store.Save(state); err != nil {
 		return protocol.ObservedWorkOrderExecution{}, state, fmt.Errorf("persist successful WorkOrder ownership: %w", err)
 	}
+	detail := "WorkOrder accepted, Sandbox booted, and Guest workload succeeded"
+	if state.Repository != nil {
+		detail = "WorkOrder accepted, repository materialized, Sandbox booted, and Guest workload succeeded"
+	}
 	return protocol.ObservedWorkOrderExecution{
 		WorkOrderID: intent.WorkOrderID, SandboxID: intent.SandboxID, Status: "succeeded",
-		GuestBootID: state.Sandbox.GuestBootID, Command: &command,
-		Detail: "WorkOrder accepted, Sandbox booted, and Guest workload succeeded",
+		GuestBootID: state.Sandbox.GuestBootID, Repository: state.Repository, Command: &command,
+		Detail: detail,
 	}, state, nil
 }
 
@@ -298,8 +332,17 @@ func (service *Service) fail(state workrecovery.AcceptedState, intent protocol.W
 	}
 	return protocol.ObservedWorkOrderExecution{
 		WorkOrderID: intent.WorkOrderID, SandboxID: intent.SandboxID, Status: "failed",
-		GuestBootID: guestBootID, Command: command, Detail: boundedDetail(cause.Error()),
+		GuestBootID: guestBootID, Repository: state.Repository, Command: command, Detail: boundedDetail(cause.Error()),
 	}, state, nil
+}
+
+func matchRepositoryMaterialization(intent protocol.RepositoryMaterializationIntent, observation protocol.RepositoryMaterializationObservation) error {
+	if intent.RepositorySSHURL != observation.RepositorySSHURL || intent.BaseCommit != observation.BaseCommit ||
+		intent.BundleDigest != observation.BundleDigest || intent.BundleSizeBytes != observation.BundleSizeBytes ||
+		intent.WorkspacePath != observation.WorkspacePath {
+		return errors.New("Guest repository materialization evidence differs from the accepted intent")
+	}
+	return nil
 }
 
 func (service *Service) validate() error {

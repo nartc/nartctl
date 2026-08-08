@@ -115,6 +115,14 @@ const makeLaunch = (placement: InitialPlacement) =>
 		configuredTemplateRevisionId: placement.workOrder.templateRevisionId,
 		guestVersion: "v0.9.0",
 		resources: { vcpus: 2, memoryMiB: 2048, diskGiB: 4 },
+		repository: {
+			repositorySshUrl: placement.workOrder.repositorySshUrl,
+			baseCommit: placement.workOrder.baseCommit,
+			bundleDigest: "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+			bundleSizeBytes: 6,
+			bundleBase64: "YnVuZGxl",
+			workspacePath: "/workspace",
+		},
 		command: {
 			argv: ["/bin/sh", "-c", "printf nartctl-work-order"],
 			workingDirectory: "/workspace",
@@ -262,6 +270,14 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 				sandboxId: placement.sandbox.id,
 				status: "succeeded",
 				guestBootId,
+				repository: {
+					repositorySshUrl: placement.workOrder.repositorySshUrl,
+					baseCommit: placement.workOrder.baseCommit,
+					bundleDigest:
+						"sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+					bundleSizeBytes: 6,
+					workspacePath: "/workspace",
+				},
 				command: {
 					output: [
 						{
@@ -276,6 +292,29 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 				},
 				detail: "WorkOrder accepted, Sandbox booted, and Guest workload succeeded",
 			});
+			const conflictingExecution = Schema.decodeUnknownSync(ObservedWorkOrderExecution)({
+				...execution,
+				repository: {
+					...execution.repository,
+					bundleDigest: `sha256:${"e".repeat(64)}`,
+				},
+			});
+			const repositoryConflict = yield* store
+				.observeHostOwnership(
+					placement.attempt.hostId,
+					hostBootId,
+					{
+						acceptedWorkOrderIds: [placement.workOrder.id],
+						sandboxes: [terminalSandbox],
+						agentRuns: [placement.agentRun],
+						placementAttempts: [terminalAttempt],
+						executionEpochs: [terminalEpoch],
+						executions: [conflictingExecution],
+					},
+					finishedAt,
+				)
+				.pipe(Effect.flip);
+			assert.strictEqual(repositoryConflict._tag, "WorkOrderOwnershipConflict");
 			yield* store.observeHostOwnership(
 				placement.attempt.hostId,
 				hostBootId,

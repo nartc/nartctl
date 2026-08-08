@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
+import { ControllerPlacedWorkOrder } from "@nartctl/controller-client";
 import { BaseImageBuildId, BootId, IncarnationId, Timestamp } from "@nartctl/domain";
 import {
 	HostRestartEvidence,
@@ -27,7 +28,7 @@ import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
 import { HostRecoveryResponse, userApiRoutes } from "../src/user-api.js";
-import { PlacedWorkOrder, WorkOrderStoreLive } from "../src/work-orders.js";
+import { WorkOrderStoreLive } from "../src/work-orders.js";
 
 const incarnationId = Schema.decodeUnknownSync(IncarnationId)(
 	"99999999-9999-4999-8999-999999999999",
@@ -372,6 +373,11 @@ layer(testLayer)("Controller user API", (it) => {
 						instruction: "Prove the first WorkOrder path",
 						repositorySshUrl: "git@github.com:nartc/nartctl.git",
 						baseCommit: "0123456789abcdef0123456789abcdef01234567",
+						repositoryBundle: {
+							digest: "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+							sizeBytes: 6,
+							dataBase64: "YnVuZGxl",
+						},
 						command: {
 							argv: ["/bin/sh", "-c", "printf nartctl-work-order"],
 							workingDirectory: "/workspace",
@@ -383,7 +389,7 @@ layer(testLayer)("Controller user API", (it) => {
 				}),
 			);
 			assert.strictEqual(response.status, 202);
-			const placed = yield* Schema.decodeUnknownEffect(PlacedWorkOrder)(
+			const placed = yield* Schema.decodeUnknownEffect(ControllerPlacedWorkOrder)(
 				yield* Effect.tryPromise((): Promise<unknown> => response.json()),
 				{ onExcessProperty: "error" },
 			);
@@ -391,12 +397,23 @@ layer(testLayer)("Controller user API", (it) => {
 			assert.strictEqual(placed.placement.initialEpoch.hostBootId, hostBootId);
 			assert.strictEqual(placed.execution.status, "pending");
 			assert.strictEqual(placed.execution.launch.baseImageId, "c".repeat(64));
+			assert.deepStrictEqual(
+				{ ...placed.execution.launch.repository },
+				{
+					repositorySshUrl: "git@github.com:nartc/nartctl.git",
+					baseCommit: "0123456789abcdef0123456789abcdef01234567",
+					bundleDigest:
+						"sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+					bundleSizeBytes: 6,
+					workspacePath: "/workspace",
+				},
+			);
 
 			const getResponse = yield* Effect.tryPromise(() =>
 				fetch(`http://127.0.0.1:${port}/v1/work-orders/${placed.placement.workOrder.id}`),
 			);
 			assert.strictEqual(getResponse.status, 200);
-			const persisted = yield* Schema.decodeUnknownEffect(PlacedWorkOrder)(
+			const persisted = yield* Schema.decodeUnknownEffect(ControllerPlacedWorkOrder)(
 				yield* Effect.tryPromise((): Promise<unknown> => getResponse.json()),
 				{ onExcessProperty: "error" },
 			);

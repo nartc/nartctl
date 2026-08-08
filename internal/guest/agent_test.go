@@ -4,9 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,12 +33,16 @@ func testGuestHello() protocol.GuestHello {
 }
 
 func connectedAgent(t *testing.T) (*Client, func()) {
+	return connectedAgentWith(t, Agent{Hello: testGuestHello()})
+}
+
+func connectedAgentWith(t *testing.T, agent Agent) (*Client, func()) {
 	t.Helper()
 	agentConnection, hostConnection := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- (Agent{Hello: testGuestHello()}).Serve(ctx, agentConnection)
+		done <- agent.Serve(ctx, agentConnection)
 	}()
 	client := NewClient(hostConnection)
 	cleanup := func() {
@@ -43,6 +54,95 @@ func connectedAgent(t *testing.T) (*Client, func()) {
 		}
 	}
 	return client, cleanup
+}
+
+func TestGuestMaterializesExactRepositoryBundleAndReplaysWithoutReset(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, source, "init")
+	runTestGit(t, source, "config", "user.name", "nartctl test")
+	runTestGit(t, source, "config", "user.email", "nartctl@example.invalid")
+	if err := os.WriteFile(filepath.Join(source, "proof.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, source, "add", "proof.txt")
+	runTestGit(t, source, "commit", "-m", "base")
+	baseCommit := strings.TrimSpace(runTestGit(t, source, "rev-parse", "HEAD"))
+	bundlePath := filepath.Join(root, "repository.bundle")
+	runTestGit(t, source, "bundle", "create", bundlePath, "HEAD")
+	bundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(bundle)
+	guestRoot := filepath.Join(root, "guest")
+	if err := os.MkdirAll(filepath.Join(guestRoot, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	client, cleanup := connectedAgentWith(t, Agent{Hello: testGuestHello(), RootDirectory: guestRoot})
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := client.Handshake(ctx, testGuestHello().SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	intent := protocol.RepositoryMaterializationIntent{
+		RepositorySSHURL: "git@github.com:nartc/nartctl.git",
+		BaseCommit:       protocol.GitCommit(baseCommit),
+		BundleDigest:     protocol.Sha256Digest(fmt.Sprintf("sha256:%x", digest[:])),
+		BundleSizeBytes:  uint64(len(bundle)),
+		BundleBase64:     base64.StdEncoding.EncodeToString(bundle),
+		WorkspacePath:    "/workspace",
+	}
+	first, err := client.MaterializeRepository(ctx, RepositoryMaterialization{Intent: intent, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first.BaseCommit) != baseCommit || first.RepositorySSHURL != intent.RepositorySSHURL {
+		t.Fatalf("materialization evidence = %#v", first)
+	}
+	workspace := filepath.Join(guestRoot, "workspace")
+	if head := strings.TrimSpace(runTestGit(t, workspace, "rev-parse", "HEAD")); head != baseCommit {
+		t.Fatalf("materialized HEAD = %s", head)
+	}
+	if origin := strings.TrimSpace(runTestGit(t, workspace, "remote", "get-url", "origin")); origin != intent.RepositorySSHURL {
+		t.Fatalf("materialized origin = %s", origin)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "proof.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.MaterializeRepository(ctx, RepositoryMaterialization{Intent: intent, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatalf("replayed materialization = %#v, want %#v", second, first)
+	}
+	contents, err := os.ReadFile(filepath.Join(workspace, "proof.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != "changed\n" {
+		t.Fatalf("replay reset writable checkout: %q", contents)
+	}
+}
+
+func runTestGit(t *testing.T, directory string, arguments ...string) string {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", directory}, arguments...)...)
+	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %q failed: %v\n%s", arguments, err, output)
+	}
+	return string(output)
 }
 
 func TestGuestHandshakeRunsCommandAndStreamsOrderedOutput(t *testing.T) {
