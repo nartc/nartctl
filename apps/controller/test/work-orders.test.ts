@@ -4,6 +4,7 @@ import {
 	AgentRun,
 	BootId,
 	ExecutionEpoch,
+	HostId,
 	PlacementAttempt,
 	Sandbox,
 	Timestamp,
@@ -18,6 +19,7 @@ import {
 	HostEnrollmentStoreLive,
 } from "../src/enrollment.js";
 import { runControllerMigrations } from "../src/migrations.js";
+import { SandboxStore, SandboxStoreLive } from "../src/sandboxes.js";
 import { InitialPlacement, WorkOrderStore, WorkOrderStoreLive } from "../src/work-orders.js";
 
 const sqlLayer = SqliteClient.layer({ filename: ":memory:" });
@@ -27,7 +29,10 @@ const dataLayer = Layer.merge(
 );
 const testLayer = Layer.merge(
 	HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer)),
-	WorkOrderStoreLive.pipe(Layer.provide(dataLayer)),
+	Layer.merge(
+		SandboxStoreLive.pipe(Layer.provide(dataLayer)),
+		WorkOrderStoreLive.pipe(Layer.provide(dataLayer)),
+	),
 );
 const at = Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:00:00Z");
 const recoveredAt = Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:05:00Z");
@@ -335,6 +340,103 @@ layer(testLayer)("Controller WorkOrder ownership", (it) => {
 			desired = yield* store.desiredForHost(placement.attempt.hostId);
 			assert.deepStrictEqual(desired.launches, []);
 			assert.strictEqual(desired.revision, pendingRevision + 1);
+		}),
+	);
+
+	it.effect("accepts stale Host desire after Controller-owned discard", () =>
+		Effect.gen(function* () {
+			const discardHostId = Schema.decodeUnknownSync(HostId)(
+				"61616161-6161-4161-8161-616161616161",
+			);
+			const enrollments = yield* HostEnrollmentStore;
+			yield* enrollments.enroll(
+				Schema.decodeUnknownSync(EnrollHostInput)({
+					hostId: discardHostId,
+					name: "discard-tower",
+					tailscaleNodeId: "discardTowerNode",
+					platform: "linux-amd64-firecracker-v1",
+				}),
+				at,
+			);
+			const workOrders = yield* WorkOrderStore;
+			const sandboxes = yield* SandboxStore;
+			const placement = makePlacement({
+				hostId: discardHostId,
+				workOrderId: "62626262-6262-4262-8262-626262626262",
+				agentRunId: "63636363-6363-4363-8363-636363636363",
+				attemptId: "64646464-6464-4464-8464-646464646464",
+				sandboxId: "65656565-6565-4565-8565-656565656565",
+				epochId: "67676767-6767-4767-8767-676767676767",
+				fencingToken: "68686868-6868-4868-8868-686868686868",
+			});
+			yield* workOrders.commitInitialPlacement(placement);
+
+			const finishedAt = Schema.decodeUnknownSync(Timestamp)("2026-08-07T16:10:00Z");
+			const guestBootId = Schema.decodeUnknownSync(BootId)(
+				"30303030-3030-4030-8030-303030303030",
+			);
+			const terminalAttempt = PlacementAttempt.make({
+				...placement.attempt,
+				state: "succeeded",
+				endedAt: finishedAt,
+			});
+			const terminalEpoch = ExecutionEpoch.make({
+				...placement.initialEpoch,
+				state: "succeeded",
+				endedAt: finishedAt,
+			});
+			const acknowledgedSandbox = Sandbox.make({
+				...placement.sandbox,
+				observedLifecycle: "ready",
+				guestBootId,
+			});
+			const staleObservation = {
+				acceptedWorkOrderIds: [placement.workOrder.id],
+				sandboxes: [acknowledgedSandbox],
+				agentRuns: [placement.agentRun],
+				placementAttempts: [terminalAttempt],
+				executionEpochs: [terminalEpoch],
+				executions: [],
+			};
+			yield* workOrders.observeHostOwnership(
+				discardHostId,
+				hostBootId,
+				staleObservation,
+				finishedAt,
+			);
+			const discarded = yield* sandboxes.discard(placement.sandbox.id);
+			assert.strictEqual(discarded.desiredState, "destroyed");
+			assert.strictEqual(discarded.desiredRevision, 2);
+			assert.strictEqual(discarded.observedLifecycle, "destroying");
+
+			yield* workOrders.observeHostOwnership(
+				discardHostId,
+				hostBootId,
+				staleObservation,
+				finishedAt,
+			);
+			const preserved = yield* sandboxes.get(placement.sandbox.id);
+			assert.strictEqual(preserved.desiredState, "destroyed");
+			assert.strictEqual(preserved.desiredRevision, 2);
+			assert.strictEqual(preserved.observedLifecycle, "destroying");
+
+			const equalRevisionConflict = yield* workOrders
+				.observeHostOwnership(
+					discardHostId,
+					hostBootId,
+					{
+						...staleObservation,
+						sandboxes: [
+							Sandbox.make({
+								...acknowledgedSandbox,
+								desiredRevision: 2,
+							}),
+						],
+					},
+					finishedAt,
+				)
+				.pipe(Effect.flip);
+			assert.strictEqual(equalRevisionConflict._tag, "WorkOrderOwnershipConflict");
 		}),
 	);
 

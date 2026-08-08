@@ -622,6 +622,8 @@ export const WorkOrderStoreLive = Layer.effect(
 											detail: `Host ${hostId} reported incomplete ownership for WorkOrder ${workOrderId}`,
 										});
 									}
+									const hostDesiredStateIsStale =
+										sandbox.desiredRevision < stored.sandbox.desiredRevision;
 									yield* validateAgentRunRelationships(
 										agentRun,
 										stored.workOrder,
@@ -645,9 +647,10 @@ export const WorkOrderStoreLive = Layer.effect(
 										sandbox.hostId !== stored.sandbox.hostId ||
 										sandbox.templateRevisionId !==
 											stored.sandbox.templateRevisionId ||
-										sandbox.desiredState !== stored.sandbox.desiredState ||
-										sandbox.desiredRevision !==
-											stored.sandbox.desiredRevision ||
+										sandbox.desiredRevision > stored.sandbox.desiredRevision ||
+										(sandbox.desiredRevision ===
+											stored.sandbox.desiredRevision &&
+											sandbox.desiredState !== stored.sandbox.desiredState) ||
 										sandbox.currentAttemptId !== stored.sandbox.currentAttemptId
 									) {
 										return yield* WorkOrderOwnershipConflict.make({
@@ -755,18 +758,20 @@ export const WorkOrderStoreLive = Layer.effect(
 											storageError("update observed PlacementAttempt"),
 										),
 									);
-									yield* sql`
-									UPDATE sandboxes
-									SET observed_lifecycle = ${sandbox.observedLifecycle},
-										current_attempt_id = ${sandbox.currentAttemptId ?? null},
-										current_epoch_id = ${sandbox.currentEpochId ?? null},
-										guest_boot_id = ${sandbox.guestBootId ?? null}
-									WHERE sandbox_id = ${sandbox.id}
-								`.pipe(
-										Effect.mapError(
-											storageError("update observed Sandbox ownership"),
-										),
-									);
+									if (!hostDesiredStateIsStale) {
+										yield* sql`
+										UPDATE sandboxes
+										SET observed_lifecycle = ${sandbox.observedLifecycle},
+											current_attempt_id = ${sandbox.currentAttemptId ?? null},
+											current_epoch_id = ${sandbox.currentEpochId ?? null},
+											guest_boot_id = ${sandbox.guestBootId ?? null}
+										WHERE sandbox_id = ${sandbox.id}
+									`.pipe(
+											Effect.mapError(
+												storageError("update observed Sandbox ownership"),
+											),
+										);
+									}
 									if (successor !== undefined) {
 										yield* sql`
 										INSERT INTO host_desired_revisions (host_id, revision)
