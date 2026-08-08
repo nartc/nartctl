@@ -1769,6 +1769,56 @@ digest-verified atomic helper procedure before installing the matched Host
 release. Future protocol bumps reuse this preflight and must not rediscover the
 failure only after systemd restart.
 
+#### Observed protocol-9 quarantine and discard proof
+
+The live protocol-9 recovery proof completed on 2026-08-08 across two patch
+releases. Release `v0.12.1`, commit
+`3cd9ab8f1157dde9de23917104455d120f9ee574`, first established the quarantine
+boundary. Before installing it, the reviewed helper was upgraded atomically to
+SHA-256
+`f60df8047d62dce71fa34fd65dd0445f7a500881cb8a11070049100f7f937fd5`.
+The prior helper remained available as
+`/usr/local/libexec/nartctl-install-host.schema-v5-c8a58da9` with SHA-256
+`c8a58da99a04c7bd202670aa66c6129ae9975113042573af2233175c451fe702`.
+The sudo boundary still allowed only the installer helper: an empty staging
+directory failed at the missing manifest, while unrelated non-interactive sudo
+still required a password.
+
+The `v0.12.1` candidate preflight warned, without mutating the retained disk,
+that Sandbox `6d5a5dd7-c9cd-43f2-896e-fb485d4be746` contained Guest protocol 7.
+After Controller incarnation `cc5b44da-f7c2-4c59-9b3e-dce31d764d72`
+connected, Tower remained `synchronized`; inventory classified the Sandbox as
+`recoveryState: "incompatible"`, and its recovery plan was blocked with
+`condition: "needs-guest-upgrade"`.
+
+The first discard request also exposed a Controller acknowledgement race. The
+Controller had authoritatively advanced the Sandbox to `destroyed` revision 2,
+while Tower's next inventory correctly reported the last state it had accepted:
+`running` revision 1. Treating those Controller-owned fields as immutable Host
+identity caused the Controller to close each session. Release `v0.12.2`, commit
+`1905a41767552117c81f068dfe8c9916eccc8073`, fixes that boundary and includes a
+regression test: a Host may trail the Controller's desired revision, but it may
+not claim a newer revision or conflict at the same revision. A stale Host
+snapshot also cannot regress `observedLifecycle: "destroying"`.
+
+The matched `v0.12.2` install used image-builder ID
+`sha256:a2592ff56ad6b848bb2c80dcdcf401e29607d0b81ffde8102e0b6b4ace7e221c`.
+Tower started Host PID `297281` at protocol 9, and Controller incarnation
+`73502e69-df03-4d10-aa0b-0e4e0c69484e` completed synchronization. The pending
+discard then converged to `desiredState: "destroyed"`, desired revision 2, and
+`observedLifecycle: "destroyed"`. The exact Firecracker process was absent, as
+were both:
+
+- `/var/lib/nartctl/sandboxes/6d5a5dd7-c9cd-43f2-896e-fb485d4be746`
+- `/var/lib/nartctl/runtime/sandboxes/6d5a5dd7-c9cd-43f2-896e-fb485d4be746`
+
+`nartctl recovery get` describes the connection-time resynchronization snapshot.
+After a desired-state action reconciles on the same session, use
+`nartctl work get <work-order-id>` for the current Controller-owned Sandbox
+lifecycle and exact Host path/process checks for destructive cleanup evidence;
+do not interpret the preserved initial inventory as a failed same-session
+reconciliation.
+
 This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
 Fedora with SELinux enforcing. Some underlying conventions also exist on other
 Linux distributions, but they are not currently a tested or promised Host
