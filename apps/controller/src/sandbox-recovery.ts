@@ -1,5 +1,6 @@
 import {
 	BootId,
+	ConditionKind,
 	HostId,
 	IncarnationId,
 	NonEmptyString,
@@ -29,6 +30,7 @@ export class SandboxRecoveryPlan extends Schema.Class<SandboxRecoveryPlan>("Sand
 	desiredRevision: Schema.optionalKey(NonNegativeInteger),
 	observed: Schema.Boolean,
 	disposition: SandboxRecoveryDisposition,
+	condition: Schema.optionalKey(ConditionKind),
 	reason: NonEmptyString,
 	plannedAt: Timestamp,
 }) {}
@@ -80,7 +82,11 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 	for (const sandboxId of sandboxIds) {
 		const desired = desiredById.get(sandboxId);
 		const observed = observedById.get(sandboxId);
-		const makePlan = (disposition: typeof SandboxRecoveryDisposition.Type, reason: string) =>
+		const makePlan = (
+			disposition: typeof SandboxRecoveryDisposition.Type,
+			reason: string,
+			condition?: typeof ConditionKind.Type,
+		) =>
 			SandboxRecoveryPlan.make({
 				hostId,
 				sandboxId,
@@ -94,10 +100,21 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 						}),
 				observed: observed !== undefined,
 				disposition,
+				...(condition === undefined ? {} : { condition }),
 				reason,
 				plannedAt,
 			});
 
+		if (observed?.recoveryState === "incompatible") {
+			plans.push(
+				makePlan(
+					"blocked",
+					`Retained Sandbox Guest protocol ${observed.guestProtocolVersion} is incompatible with the active Host protocol; choose Retry fresh, Retain, or Discard`,
+					"needs-guest-upgrade",
+				),
+			);
+			continue;
+		}
 		if (desired === undefined) {
 			plans.push(
 				makePlan(
@@ -108,6 +125,7 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 			continue;
 		}
 		if (observed === undefined) {
+			if (desired.desiredState === "destroyed") continue;
 			plans.push(
 				makePlan(
 					"blocked",

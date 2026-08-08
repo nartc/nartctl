@@ -36,6 +36,7 @@ type AcceptedState struct {
 type AcceptanceStore interface {
 	List() ([]AcceptedState, error)
 	Save(AcceptedState) error
+	Delete(protocol.RandomID) error
 }
 
 type FileAcceptanceStore struct {
@@ -128,6 +129,37 @@ func (store FileAcceptanceStore) Save(state AcceptedState) error {
 		return fmt.Errorf("publish accepted WorkOrder: %w", err)
 	}
 	return syncDirectory(directory)
+}
+
+func (store FileAcceptanceStore) Delete(sandboxID protocol.RandomID) error {
+	if err := store.validate(); err != nil {
+		return err
+	}
+	if sandboxID == "" {
+		return errors.New("accepted WorkOrder Sandbox ID is missing")
+	}
+	root := filepath.Join(store.DataDirectory, "sandboxes")
+	directory := filepath.Join(root, string(sandboxID))
+	if filepath.Dir(directory) != root {
+		return errors.New("accepted WorkOrder Sandbox path escapes its root")
+	}
+	info, err := os.Lstat(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect discarded Sandbox directory: %w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("discarded Sandbox path is not a directory")
+	}
+	if err := os.RemoveAll(directory); err != nil {
+		return fmt.Errorf("remove discarded Sandbox directory: %w", err)
+	}
+	if err := syncDirectory(root); err != nil {
+		return fmt.Errorf("sync discarded Sandbox root: %w", err)
+	}
+	return nil
 }
 
 func (store FileAcceptanceStore) validate() error {

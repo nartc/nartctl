@@ -59,6 +59,7 @@ type Service struct {
 	Runtime               runner.PlatformRuntime
 	Guests                GuestListenerFactory
 	GuestSessions         *GuestSessionRegistry
+	ReleaseWorkOrder      func(protocol.RandomID) error
 	GuestHandshakeTimeout time.Duration
 	NewRandomID           func() (protocol.RandomID, error)
 	Now                   func() time.Time
@@ -89,6 +90,40 @@ func (service Service) Reconcile(ctx context.Context, desired protocol.DesiredSt
 		state := states[index]
 		wanted, present := desiredBySandbox[state.Sandbox.ID]
 		if !present {
+			continue
+		}
+		if wanted.sandbox.DesiredState == "destroyed" {
+			if err := matchAcceptedImmutable(state, wanted); err != nil {
+				return Observation{}, fmt.Errorf("Sandbox %s accepted ownership conflicts with discard desire: %w", state.Sandbox.ID, err)
+			}
+			if wanted.attempt.State == "pending" || wanted.attempt.State == "running" {
+				return Observation{}, fmt.Errorf("Sandbox %s cannot be discarded while its attempt is %s", state.Sandbox.ID, wanted.attempt.State)
+			}
+			if wanted.sandbox.DesiredRevision < state.Sandbox.DesiredRevision {
+				return Observation{}, fmt.Errorf("Sandbox %s discard desired revision regressed", state.Sandbox.ID)
+			}
+			state.Sandbox.DesiredState = "destroyed"
+			state.Sandbox.DesiredRevision = wanted.sandbox.DesiredRevision
+			state.Sandbox.ObservedLifecycle = "destroying"
+			if err := service.Store.Save(state); err != nil {
+				return Observation{}, fmt.Errorf("persist Sandbox %s destroying boundary: %w", state.Sandbox.ID, err)
+			}
+			service.GuestSessions.Replace(state.Sandbox.ID, nil)
+			if err := service.Runtime.Destroy(context.WithoutCancel(ctx), string(state.Sandbox.ID)); err != nil {
+				return Observation{}, fmt.Errorf("destroy Sandbox %s runtime: %w", state.Sandbox.ID, err)
+			}
+			if service.ReleaseWorkOrder == nil {
+				return Observation{}, errors.New("WorkOrder recovery service cannot release discarded capacity")
+			}
+			if err := service.ReleaseWorkOrder(state.WorkOrder.ID); err != nil {
+				return Observation{}, fmt.Errorf("release Sandbox %s capacity: %w", state.Sandbox.ID, err)
+			}
+			if err := service.Store.Delete(state.Sandbox.ID); err != nil {
+				return Observation{}, fmt.Errorf("delete Sandbox %s retained state: %w", state.Sandbox.ID, err)
+			}
+			state.Sandbox.ObservedLifecycle = "destroyed"
+			state.Sandbox.GuestBootID = nil
+			states[index] = state
 			continue
 		}
 		if err := matchAcceptedToDesired(state, wanted); err != nil {
@@ -370,13 +405,8 @@ func ownershipForSandbox(desired protocol.DesiredState, sandbox protocol.Sandbox
 }
 
 func matchAcceptedToDesired(accepted AcceptedState, desired desiredOwnership) error {
-	if !reflect.DeepEqual(accepted.WorkOrder, desired.workOrder) || !reflect.DeepEqual(accepted.AgentRun, desired.agentRun) {
-		return errors.New("WorkOrder or AgentRun immutable identity differs")
-	}
-	if accepted.Attempt.ID != desired.attempt.ID || accepted.Attempt.AgentRunID != desired.attempt.AgentRunID ||
-		accepted.Attempt.HostID != desired.attempt.HostID || accepted.Attempt.SandboxID != desired.attempt.SandboxID ||
-		accepted.Attempt.StartedAt != desired.attempt.StartedAt {
-		return errors.New("placement-attempt immutable identity differs")
+	if err := matchAcceptedImmutable(accepted, desired); err != nil {
+		return err
 	}
 	if accepted.Sandbox.ID != desired.sandbox.ID || accepted.Sandbox.WorkOrderID != desired.sandbox.WorkOrderID ||
 		accepted.Sandbox.HostID != desired.sandbox.HostID || accepted.Sandbox.TemplateRevisionID != desired.sandbox.TemplateRevisionID ||
@@ -398,6 +428,24 @@ func matchAcceptedToDesired(accepted AcceptedState, desired desiredOwnership) er
 		if successor.ParentEpochID == nil || *successor.ParentEpochID != desired.currentEpoch.ID || successor.MintedBy != "host-recovery" {
 			return errors.New("Host-local extra epoch is not an authorized recovery successor")
 		}
+	}
+	return nil
+}
+
+func matchAcceptedImmutable(accepted AcceptedState, desired desiredOwnership) error {
+	if !reflect.DeepEqual(accepted.WorkOrder, desired.workOrder) || !reflect.DeepEqual(accepted.AgentRun, desired.agentRun) {
+		return errors.New("WorkOrder or AgentRun immutable identity differs")
+	}
+	if accepted.Attempt.ID != desired.attempt.ID || accepted.Attempt.AgentRunID != desired.attempt.AgentRunID ||
+		accepted.Attempt.HostID != desired.attempt.HostID || accepted.Attempt.SandboxID != desired.attempt.SandboxID ||
+		accepted.Attempt.StartedAt != desired.attempt.StartedAt {
+		return errors.New("placement-attempt immutable identity differs")
+	}
+	if accepted.Sandbox.ID != desired.sandbox.ID || accepted.Sandbox.WorkOrderID != desired.sandbox.WorkOrderID ||
+		accepted.Sandbox.HostID != desired.sandbox.HostID || accepted.Sandbox.TemplateRevisionID != desired.sandbox.TemplateRevisionID ||
+		accepted.Sandbox.CurrentAttemptID == nil || desired.sandbox.CurrentAttemptID == nil ||
+		*accepted.Sandbox.CurrentAttemptID != *desired.sandbox.CurrentAttemptID {
+		return errors.New("Sandbox immutable identity differs")
 	}
 	return nil
 }

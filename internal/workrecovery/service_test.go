@@ -47,6 +47,16 @@ func (store *memoryAcceptanceStore) Save(state AcceptedState) error {
 	return nil
 }
 
+func (store *memoryAcceptanceStore) Delete(sandboxID protocol.RandomID) error {
+	for index, state := range store.states {
+		if state.Sandbox.ID == sandboxID {
+			store.states = append(store.states[:index], store.states[index+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
 type fixedEnvelopeResolver struct{ envelope sandboxrecovery.Envelope }
 
 func (resolver fixedEnvelopeResolver) Resolve(protocol.RandomID) (sandboxrecovery.Envelope, error) {
@@ -294,6 +304,53 @@ func TestServiceStopsTheVMWhenConnectedGuestStateCannotBePersisted(t *testing.T)
 	}
 }
 
+func TestServiceDestroysOnlyTerminalControllerOwnedSandbox(t *testing.T) {
+	t.Parallel()
+
+	terminal := acceptedFixture()
+	endedAt := protocol.Timestamp("2026-08-07T17:15:00Z")
+	terminal.Attempt.State = "succeeded"
+	terminal.Attempt.EndedAt = &endedAt
+	terminal.Epochs[0].State = "succeeded"
+	terminal.Epochs[0].EndedAt = &endedAt
+	store := &memoryAcceptanceStore{states: []AcceptedState{terminal}}
+	runtime := &fakeRuntime{state: runner.RuntimeRunning}
+	releases := 0
+	service := Service{
+		HostID: testHostID, BootID: testBootID, Store: store,
+		Envelopes: fixedEnvelopeResolver{}, Runtime: runtime,
+		Guests: &fakeGuestListenerFactory{}, GuestSessions: NewGuestSessionRegistry(),
+		ReleaseWorkOrder: func(workOrderID protocol.RandomID) error {
+			if workOrderID != terminal.WorkOrder.ID {
+				return errors.New("unexpected released WorkOrder")
+			}
+			releases++
+			return nil
+		},
+	}
+	desired := desiredFixture(terminal)
+	desired.Sandboxes[0].DesiredState = "destroyed"
+	desired.Sandboxes[0].DesiredRevision++
+	desired.Sandboxes[0].ObservedLifecycle = "destroying"
+
+	observed, err := service.Reconcile(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.destroys != 1 || releases != 1 || len(store.states) != 0 ||
+		len(observed.Sandboxes) != 1 || observed.Sandboxes[0].ObservedLifecycle != "destroyed" ||
+		observed.Sandboxes[0].DesiredState != "destroyed" {
+		t.Fatalf("terminal Sandbox discard did not converge: observed=%+v runtime=%+v releases=%d retained=%+v", observed, runtime, releases, store.states)
+	}
+	replayed, err := service.Reconcile(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.destroys != 1 || releases != 1 || len(replayed.Sandboxes) != 0 {
+		t.Fatalf("discard replay was not idempotent: observed=%+v runtime=%+v releases=%d", replayed, runtime, releases)
+	}
+}
+
 func guestHelloFixture(state AcceptedState) protocol.GuestHello {
 	return protocol.GuestHello{
 		Tag: "GuestHello", ProtocolVersion: protocol.Version,
@@ -388,5 +445,11 @@ func TestFileAcceptanceStoreRoundTripsPrivateValidatedState(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
 		t.Fatalf("accepted state mode = %v", info.Mode())
+	}
+	if err := store.Delete(testSandboxID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.List(); err != nil || len(got) != 0 {
+		t.Fatalf("deleted accepted state remains: states=%+v error=%v", got, err)
 	}
 }

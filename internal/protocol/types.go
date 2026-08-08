@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version                  = 8
+	Version                  = 9
 	MaxEncodedMessageBytes   = 8 * 1024 * 1024
 	MaxRepositoryBundleBytes = 4 * 1024 * 1024
 )
@@ -329,13 +329,14 @@ type HostProcessIdentity struct {
 }
 
 type ObservedSandboxInventory struct {
-	SandboxID     RandomID             `json:"sandboxId"`
-	DiskState     string               `json:"diskState"`
-	DiskSizeBytes *uint64              `json:"diskSizeBytes,omitempty"`
-	RecoveryState string               `json:"recoveryState"`
-	RuntimeState  string               `json:"runtimeState"`
-	Process       *HostProcessIdentity `json:"process,omitempty"`
-	RuntimeReason string               `json:"runtimeReason"`
+	SandboxID            RandomID             `json:"sandboxId"`
+	DiskState            string               `json:"diskState"`
+	DiskSizeBytes        *uint64              `json:"diskSizeBytes,omitempty"`
+	RecoveryState        string               `json:"recoveryState"`
+	GuestProtocolVersion *int                 `json:"guestProtocolVersion,omitempty"`
+	RuntimeState         string               `json:"runtimeState"`
+	Process              *HostProcessIdentity `json:"process,omitempty"`
+	RuntimeReason        string               `json:"runtimeReason"`
 }
 
 type HostRestartEvidence struct {
@@ -1045,7 +1046,18 @@ func validateObservedSandboxInventory(inventory ObservedSandboxInventory) error 
 		if inventory.DiskState != "present" {
 			return errors.New("ready Sandbox recovery metadata lacks a retained disk")
 		}
+		if inventory.GuestProtocolVersion != nil {
+			return errors.New("ready Sandbox recovery metadata unexpectedly contains a Guest protocol")
+		}
 	case "missing":
+		if inventory.GuestProtocolVersion != nil {
+			return errors.New("missing Sandbox recovery metadata contains a Guest protocol")
+		}
+	case "incompatible":
+		if inventory.DiskState != "present" || inventory.GuestProtocolVersion == nil ||
+			*inventory.GuestProtocolVersion <= 0 || *inventory.GuestProtocolVersion == Version {
+			return errors.New("incompatible Sandbox recovery metadata lacks a distinct positive Guest protocol and retained disk")
+		}
 	default:
 		return fmt.Errorf("unsupported Sandbox inventory recovery state %q", inventory.RecoveryState)
 	}

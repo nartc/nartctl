@@ -1,5 +1,6 @@
 import {
 	BootId,
+	ConditionKind,
 	HostId,
 	IncarnationId,
 	NonEmptyString,
@@ -78,7 +79,8 @@ const HostSandboxInventoryRow = Schema.Struct({
 	sandbox_id: Schema.String,
 	disk_state: Schema.Literals(["present", "missing"]),
 	disk_size_bytes: Schema.NullOr(Schema.Int),
-	recovery_state: Schema.Literals(["ready", "missing"]),
+	recovery_state: Schema.Literals(["ready", "missing", "incompatible"]),
+	guest_protocol_version: Schema.NullOr(Schema.Int),
 	runtime_state: Schema.Literals(["absent", "running", "stopped"]),
 	process_pid: Schema.NullOr(Schema.Int),
 	process_start_time_ticks: Schema.NullOr(Schema.Int),
@@ -101,6 +103,7 @@ const HostSandboxRecoveryPlanRow = Schema.Struct({
 	desired_revision: Schema.NullOr(NonNegativeInteger),
 	observed_present: Schema.Literals([0, 1]),
 	disposition: SandboxRecoveryDisposition,
+	condition_kind: Schema.NullOr(ConditionKind),
 	reason: NonEmptyString,
 	planned_at: Timestamp,
 });
@@ -141,6 +144,9 @@ const fromInventoryRow = (row: typeof HostSandboxInventoryRow.Type) => ({
 	diskState: row.disk_state,
 	...(row.disk_size_bytes === null ? {} : { diskSizeBytes: row.disk_size_bytes }),
 	recoveryState: row.recovery_state,
+	...(row.guest_protocol_version === null
+		? {}
+		: { guestProtocolVersion: row.guest_protocol_version }),
 	runtimeState: row.runtime_state,
 	...(row.process_pid === null ||
 	row.process_start_time_ticks === null ||
@@ -170,6 +176,7 @@ const fromRecoveryPlanRow = (row: typeof HostSandboxRecoveryPlanRow.Type): Sandb
 				}),
 		observed: row.observed_present === 1,
 		disposition: row.disposition,
+		...(row.condition_kind === null ? {} : { condition: row.condition_kind }),
 		reason: row.reason,
 		plannedAt: row.planned_at,
 	});
@@ -228,7 +235,7 @@ export const HostResyncStoreLive = Layer.effect(
 			if (row === undefined) return yield* HostResyncNotFound.make({ hostId });
 			const rawInventoryRows = yield* sql<typeof HostSandboxInventoryRow.Type>`
 				SELECT host_id, sandbox_id, disk_state, disk_size_bytes, recovery_state, runtime_state,
-					process_pid, process_start_time_ticks, process_executable_path,
+					guest_protocol_version, process_pid, process_start_time_ticks, process_executable_path,
 					runtime_reason, observed_at
 				FROM host_sandbox_inventory
 				WHERE host_id = ${hostId}
@@ -242,7 +249,7 @@ export const HostResyncStoreLive = Layer.effect(
 			).pipe(Effect.mapError(storageError("decode Host Sandbox inventory")));
 			const rawRecoveryPlanRows = yield* sql<typeof HostSandboxRecoveryPlanRow.Type>`
 				SELECT host_id, sandbox_id, current_boot_id, controller_incarnation_id,
-					desired_state, desired_revision, observed_present, disposition,
+					desired_state, desired_revision, observed_present, disposition, condition_kind,
 					reason, planned_at
 				FROM host_sandbox_recovery_plans
 				WHERE host_id = ${hostId}
@@ -336,11 +343,13 @@ export const HostResyncStoreLive = Layer.effect(
 									yield* sql`
 										INSERT INTO host_sandbox_inventory (
 											host_id, sandbox_id, disk_state, disk_size_bytes,
-											recovery_state, runtime_state, process_pid, process_start_time_ticks,
+											recovery_state, guest_protocol_version, runtime_state,
+											process_pid, process_start_time_ticks,
 											process_executable_path, runtime_reason, observed_at
 										) VALUES (
 											${hostId}, ${entry.sandboxId}, ${entry.diskState},
-											${entry.diskSizeBytes ?? null}, ${entry.recoveryState}, ${entry.runtimeState},
+											${entry.diskSizeBytes ?? null}, ${entry.recoveryState},
+											${entry.guestProtocolVersion ?? null}, ${entry.runtimeState},
 											${entry.process?.pid ?? null}, ${entry.process?.startTimeTicks ?? null},
 											${entry.process?.executablePath ?? null}, ${entry.runtimeReason}, ${now}
 										)
@@ -363,12 +372,13 @@ export const HostResyncStoreLive = Layer.effect(
 										INSERT INTO host_sandbox_recovery_plans (
 											host_id, sandbox_id, current_boot_id,
 											controller_incarnation_id, desired_state, desired_revision,
-											observed_present, disposition, reason, planned_at
+											observed_present, disposition, condition_kind, reason, planned_at
 										) VALUES (
 											${plan.hostId}, ${plan.sandboxId}, ${plan.bootId},
 											${plan.controllerIncarnationId}, ${plan.desiredState ?? null},
 											${plan.desiredRevision ?? null}, ${plan.observed ? 1 : 0},
-											${plan.disposition}, ${plan.reason}, ${plan.plannedAt}
+											${plan.disposition}, ${plan.condition ?? null},
+											${plan.reason}, ${plan.plannedAt}
 										)
 									`.pipe(
 										Effect.mapError(

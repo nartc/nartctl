@@ -1,6 +1,6 @@
 {
 	"_tag": "ObservedSnapshot",
-	"protocolVersion": 8,
+	"protocolVersion": 9,
 	"hostId": "11111111-1111-4111-8111-111111111111",
 	"bootId": "88888888-8888-4888-8888-888888888888",
 	"restartEvidence": {
@@ -25,6 +25,20 @@
 				"executablePath": "/usr/local/bin/firecracker"
 			},
 			"runtimeReason": "process-absent"
+		},
+		{
+			"sandboxId": "44444444-4444-4444-8444-444444444444",
+			"diskState": "present",
+			"diskSizeBytes": 4294967296,
+			"recoveryState": "incompatible",
+			"guestProtocolVersion": 8,
+			"runtimeState": "running",
+			"process": {
+				"pid": 233893,
+				"startTimeTicks": 123456,
+				"executablePath": "/usr/local/bin/firecracker"
+			},
+			"runtimeReason": "process-identity-matched"
 		}
 	],
 	"freeDiskBytes": 208472150016,

@@ -4,11 +4,20 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { assert, layer } from "@effect/vitest";
 import { ControllerPlacedWorkOrder } from "@nartctl/controller-client";
-import { BaseImageBuildId, BootId, IncarnationId, Timestamp } from "@nartctl/domain";
+import {
+	BaseImageBuildId,
+	BootId,
+	ExecutionEpoch,
+	IncarnationId,
+	PlacementAttempt,
+	Sandbox,
+	Timestamp,
+} from "@nartctl/domain";
 import {
 	HostRestartEvidence,
 	ObservedBaseImage,
 	ObservedSandboxInventory,
+	ObservedWorkOrderExecution,
 } from "@nartctl/protocol";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/unstable/http";
@@ -27,8 +36,9 @@ import {
 import { HostResyncStore, HostResyncStoreLive } from "../src/host-resync.js";
 import { runControllerMigrations } from "../src/migrations.js";
 import { SandboxExerciseStoreLive } from "../src/sandbox-exercises.js";
+import { SandboxStoreLive } from "../src/sandboxes.js";
 import { HostRecoveryResponse, userApiRoutes } from "../src/user-api.js";
-import { WorkOrderStoreLive } from "../src/work-orders.js";
+import { WorkOrderStore, WorkOrderStoreLive } from "../src/work-orders.js";
 
 const incarnationId = Schema.decodeUnknownSync(IncarnationId)(
 	"99999999-9999-4999-8999-999999999999",
@@ -41,6 +51,7 @@ const dataLayer = Layer.merge(
 const enrollmentLayer = HostEnrollmentStoreLive.pipe(Layer.provide(dataLayer));
 const baseImageLayer = BaseImageStoreLive.pipe(Layer.provide(dataLayer));
 const sandboxExerciseLayer = SandboxExerciseStoreLive.pipe(Layer.provide(dataLayer));
+const sandboxLayer = SandboxStoreLive.pipe(Layer.provide(dataLayer));
 const hostResyncLayer = HostResyncStoreLive.pipe(Layer.provide(dataLayer));
 const workOrderLayer = WorkOrderStoreLive.pipe(Layer.provide(dataLayer));
 const serverLayer = NodeHttpServer.layer(createServer, {
@@ -52,6 +63,7 @@ const dependencies = Layer.mergeAll(
 	enrollmentLayer,
 	baseImageLayer,
 	sandboxExerciseLayer,
+	sandboxLayer,
 	hostResyncLayer,
 	workOrderLayer,
 );
@@ -418,6 +430,79 @@ layer(testLayer)("Controller user API", (it) => {
 				{ onExcessProperty: "error" },
 			);
 			assert.deepStrictEqual(persisted, placed);
+
+			const discardResponse = yield* Effect.tryPromise(() =>
+				fetch(
+					`http://127.0.0.1:${port}/v1/sandboxes/${placed.placement.sandbox.id}/discard`,
+					{ method: "POST" },
+				),
+			);
+			assert.strictEqual(discardResponse.status, 409);
+
+			const completedAt = Schema.decodeUnknownSync(Timestamp)("2026-08-07T22:01:00Z");
+			const guestBootId = Schema.decodeUnknownSync(BootId)(
+				"89898989-8989-4989-8989-898989898989",
+			);
+			const completedAttempt = PlacementAttempt.make({
+				...placed.placement.attempt,
+				endedAt: completedAt,
+				state: "succeeded",
+			});
+			const completedEpoch = ExecutionEpoch.make({
+				...placed.placement.initialEpoch,
+				endedAt: completedAt,
+				state: "succeeded",
+			});
+			const readySandbox = Sandbox.make({
+				...placed.placement.sandbox,
+				observedLifecycle: "ready",
+				guestBootId,
+			});
+			const repository = placed.execution.launch.repository;
+			if (repository === undefined) return assert.fail("expected repository evidence");
+			const execution = ObservedWorkOrderExecution.make({
+				workOrderId: placed.placement.workOrder.id,
+				sandboxId: placed.placement.sandbox.id,
+				status: "succeeded",
+				guestBootId,
+				repository: {
+					repositorySshUrl: repository.repositorySshUrl,
+					baseCommit: repository.baseCommit,
+					bundleDigest: repository.bundleDigest,
+					bundleSizeBytes: repository.bundleSizeBytes,
+					workspacePath: repository.workspacePath,
+				},
+				detail: "WorkOrder completed",
+			});
+			const workOrders = yield* WorkOrderStore;
+			yield* workOrders.observeHostOwnership(
+				host.hostId,
+				hostBootId,
+				{
+					acceptedWorkOrderIds: [placed.placement.workOrder.id],
+					sandboxes: [readySandbox],
+					agentRuns: [placed.placement.agentRun],
+					placementAttempts: [completedAttempt],
+					executionEpochs: [completedEpoch],
+					executions: [execution],
+				},
+				completedAt,
+			);
+
+			const completedDiscardResponse = yield* Effect.tryPromise(() =>
+				fetch(
+					`http://127.0.0.1:${port}/v1/sandboxes/${placed.placement.sandbox.id}/discard`,
+					{ method: "POST" },
+				),
+			);
+			assert.strictEqual(completedDiscardResponse.status, 202);
+			const discarded = yield* Schema.decodeUnknownEffect(Sandbox)(
+				yield* Effect.tryPromise((): Promise<unknown> => completedDiscardResponse.json()),
+				{ onExcessProperty: "error" },
+			);
+			assert.strictEqual(discarded.desiredState, "destroyed");
+			assert.strictEqual(discarded.desiredRevision, 2);
+			assert.strictEqual(discarded.observedLifecycle, "destroying");
 		}),
 	);
 });

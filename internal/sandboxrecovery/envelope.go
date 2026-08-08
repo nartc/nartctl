@@ -56,6 +56,19 @@ type Compatibility struct {
 	DiskPath        string
 }
 
+type GuestProtocolIncompatibilityError struct {
+	GuestProtocolVersion int
+	HostProtocolVersion  int
+}
+
+func (err GuestProtocolIncompatibilityError) Error() string {
+	return fmt.Sprintf(
+		"Sandbox recovery envelope Guest protocol is %d, Host requires %d",
+		err.GuestProtocolVersion,
+		err.HostProtocolVersion,
+	)
+}
+
 func Load(path string, compatibility Compatibility) (Envelope, error) {
 	if !filepath.IsAbs(path) {
 		return Envelope{}, errors.New("Sandbox recovery envelope path must be absolute")
@@ -158,7 +171,10 @@ func Validate(envelope Envelope, compatibility Compatibility) error {
 		return errors.New("Sandbox recovery envelope Guest release identity is invalid")
 	}
 	if envelope.GuestProtocolVersion != compatibility.ProtocolVersion {
-		return fmt.Errorf("Sandbox recovery envelope Guest protocol is %d, Host requires %d", envelope.GuestProtocolVersion, compatibility.ProtocolVersion)
+		return GuestProtocolIncompatibilityError{
+			GuestProtocolVersion: envelope.GuestProtocolVersion,
+			HostProtocolVersion:  compatibility.ProtocolVersion,
+		}
 	}
 	if envelope.PreparedImageRevision == "" || envelope.ConfiguredTemplateRevisionID == "" {
 		return errors.New("Sandbox recovery envelope revision identity is incomplete")

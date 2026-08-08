@@ -30,7 +30,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -306,7 +306,8 @@ export class ObservedSandboxInventory extends Schema.Class<ObservedSandboxInvent
 	sandboxId: SandboxId,
 	diskState: Schema.Literals(["present", "missing"]),
 	diskSizeBytes: Schema.optionalKey(PositiveInteger),
-	recoveryState: Schema.Literals(["ready", "missing"]),
+	recoveryState: Schema.Literals(["ready", "missing", "incompatible"]),
+	guestProtocolVersion: Schema.optionalKey(PositiveInteger),
 	runtimeState: Schema.Literals(["absent", "running", "stopped"]),
 	process: Schema.optionalKey(HostProcessIdentity),
 	runtimeReason: Schema.Literals([
@@ -324,8 +325,13 @@ const ObservedSandboxInventoryEvidence = ObservedSandboxInventory.check(
 				(entry.diskState === "present" && entry.diskSizeBytes !== undefined) ||
 				(entry.diskState === "missing" && entry.diskSizeBytes === undefined);
 			const recoveryIsConsistent =
-				entry.recoveryState === "missing" ||
-				(entry.recoveryState === "ready" && entry.diskState === "present");
+				((entry.recoveryState === "missing" || entry.recoveryState === "ready") &&
+					entry.guestProtocolVersion === undefined &&
+					(entry.recoveryState === "missing" || entry.diskState === "present")) ||
+				(entry.recoveryState === "incompatible" &&
+					entry.diskState === "present" &&
+					entry.guestProtocolVersion !== undefined &&
+					entry.guestProtocolVersion !== PROTOCOL_VERSION);
 			const runtimeIsConsistent =
 				(entry.runtimeState === "absent" &&
 					entry.process === undefined &&

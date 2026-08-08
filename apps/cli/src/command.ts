@@ -20,6 +20,7 @@ export const usage = [
 	"  nartctl image get <build-id> [--controller <url>]",
 	"  nartctl sandbox exercise --base-image-build-id <uuid> [--controller <url>]",
 	"  nartctl sandbox get <exercise-id> [--controller <url>]",
+	"  nartctl sandbox discard <sandbox-id> [--controller <url>]",
 	"  nartctl work submit <file> [--controller <url>]",
 	"  nartctl work get <work-order-id> [--controller <url>]",
 	"  nartctl recovery get <host> [--controller <url>]",
@@ -60,6 +61,11 @@ export type CliCommand =
 			readonly _tag: "GetSandboxExercise";
 			readonly controllerUrl: URL;
 			readonly exerciseId: typeof SandboxId.Type;
+	  }
+	| {
+			readonly _tag: "DiscardSandbox";
+			readonly controllerUrl: URL;
+			readonly sandboxId: typeof SandboxId.Type;
 	  }
 	| {
 			readonly _tag: "StartWorkOrder";
@@ -293,6 +299,27 @@ const parseSandboxGetArguments = Effect.fn("Cli.parseSandboxGetArguments")(funct
 	return command;
 });
 
+const parseSandboxDiscardArguments = Effect.fn("Cli.parseSandboxDiscardArguments")(function* (
+	arguments_: ReadonlyArray<string>,
+	defaultControllerUrl: URL,
+) {
+	const rawSandboxId = arguments_[2];
+	if (
+		rawSandboxId === undefined ||
+		rawSandboxId.startsWith("--") ||
+		(arguments_.length !== 3 && arguments_.length !== 5) ||
+		(arguments_.length === 5 && arguments_[3] !== "--controller")
+	) {
+		return yield* CliUsageError.make({ detail: usage });
+	}
+	const sandboxId = yield* Schema.decodeUnknownEffect(SandboxId)(rawSandboxId).pipe(
+		Effect.mapError((error) => CliUsageError.make({ detail: error.message })),
+	);
+	const controllerUrl = yield* parseControllerUrl(arguments_[4], defaultControllerUrl);
+	const command: CliCommand = { _tag: "DiscardSandbox", controllerUrl, sandboxId };
+	return command;
+});
+
 const parseRecoveryGetArguments = Effect.fn("Cli.parseRecoveryGetArguments")(function* (
 	arguments_: ReadonlyArray<string>,
 	defaultControllerUrl: URL,
@@ -372,6 +399,9 @@ export const parseCliArguments = Effect.fn("Cli.parseArguments")(function* (
 		}
 		if (arguments_[0] === "sandbox" && arguments_[1] === "get") {
 			return yield* parseSandboxGetArguments(arguments_, defaultControllerUrl);
+		}
+		if (arguments_[0] === "sandbox" && arguments_[1] === "discard") {
+			return yield* parseSandboxDiscardArguments(arguments_, defaultControllerUrl);
 		}
 		if (arguments_[0] === "recovery" && arguments_[1] === "get") {
 			return yield* parseRecoveryGetArguments(arguments_, defaultControllerUrl);

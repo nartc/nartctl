@@ -149,6 +149,17 @@ func TestCollectorReportsOnlyValidatedRecoveryMetadataAsReady(t *testing.T) {
 		t.Fatalf("validated recovery envelope was not reported ready: %+v", inventory)
 	}
 
+	candidate := collector
+	candidate.ProtocolVersion = protocol.Version + 1
+	inventory, err = candidate.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory) != 1 || inventory[0].RecoveryState != "incompatible" ||
+		inventory[0].GuestProtocolVersion == nil || *inventory[0].GuestProtocolVersion != protocol.Version {
+		t.Fatalf("incompatible recovery envelope was not quarantined: %+v", inventory)
+	}
+
 	if err := os.WriteFile(filepath.Join(sandboxDirectory, sandboxrecovery.FileName), []byte("{\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

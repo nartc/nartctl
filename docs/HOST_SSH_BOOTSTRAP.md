@@ -1727,6 +1727,48 @@ On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.
 
+### Retained Guest protocol recovery (protocol 9)
+
+The `v0.12.0` live install exposed a release-boundary bug: Tower could start and
+authenticate, but its Host session immediately reconnected because the retained
+protocol-7 WorkOrder Sandbox could not be decoded as a protocol-8 recovery
+envelope. One incompatible retained VM aborted the complete inventory snapshot.
+Do not remove `/var/lib/nartctl/sandboxes/*` manually to recover from this class
+of failure.
+
+Protocol 9 turns a structurally valid older Guest into bounded recovery
+evidence. After installing a matched release, inspect it from M5:
+
+```sh
+nartctl recovery get tower
+```
+
+The Host remains synchronized and the affected recovery plan reports
+`condition: "needs-guest-upgrade"` with the retained Guest protocol. Retain the
+Sandbox when its disk still matters. To discard a terminal WorkOrder Sandbox,
+use the Controller-owned action:
+
+```sh
+nartctl sandbox discard <sandbox-id>
+```
+
+The Controller advances that exact Sandbox to `desiredState: "destroyed"`.
+Tower then closes the Guest session, stops the exact Firecracker process,
+removes only that Sandbox's durable and runtime directories, releases its
+capacity, and reports `observedLifecycle: "destroyed"`. Repeating the command
+or reconciliation is safe. Active `pending` or `running` attempts are rejected;
+this is not a general cancellation command.
+
+The bounded root helper also runs candidate-protocol inventory before it loads
+the image builder, publishes the application release, switches `current`, or
+restarts systemd. A valid older Guest produces an installer warning and is
+resolved through the recovery command above. Corrupt, irregular, or
+identity-mismatched metadata blocks installation before any activation boundary.
+When this helper behavior first lands, upgrade the helper with the existing
+digest-verified atomic helper procedure before installing the matched Host
+release. Future protocol bumps reuse this preflight and must not rediscover the
+failure only after systemd restart.
+
 This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
 Fedora with SELinux enforcing. Some underlying conventions also exist on other
 Linux distributions, but they are not currently a tested or promised Host

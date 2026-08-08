@@ -15,6 +15,7 @@ import (
 	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/imagebuilder"
+	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/release"
 )
 
@@ -71,6 +72,19 @@ type fakeController struct {
 
 type fakeBuilderFactory struct {
 	manager *fakeBuilderManager
+}
+
+type fakeSandboxPreflight struct {
+	inventory []protocol.ObservedSandboxInventory
+	err       error
+}
+
+func (preflight fakeSandboxPreflight) Inspect(
+	context.Context,
+	host.Config,
+	int,
+) ([]protocol.ObservedSandboxInventory, error) {
+	return preflight.inventory, preflight.err
 }
 
 func (factory fakeBuilderFactory) ForConfig(host.Config) (BuilderManager, error) {
@@ -227,6 +241,30 @@ func TestInstallerRestoresPreviousReleaseAfterHandshakeFailure(t *testing.T) {
 	}
 }
 
+func TestInstallerPublishesWithOwnerRecoveryWarningForOlderGuest(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	controller := &fakeController{statuses: []fakeStatus{{status: expectedStatus(testTag, testCommit)}}}
+	guestProtocol := ManifestSchemaVersion
+	installer := fixture.installer(controller)
+	installer.Preflight = fakeSandboxPreflight{inventory: []protocol.ObservedSandboxInventory{{
+		SandboxID: "33333333-3333-4333-8333-333333333333", DiskState: "present",
+		RecoveryState: "incompatible", GuestProtocolVersion: &guestProtocol,
+		RuntimeState: "running", RuntimeReason: "process-identity-matched",
+	}}}
+	result, err := installer.Install(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "requires owner recovery") {
+		t.Fatalf("incompatible retained Guest warning is missing: %+v", result.Warnings)
+	}
+	if fixture.builders.loads != 1 || controller.restarts != 1 {
+		t.Fatalf("recoverable Guest mismatch blocked candidate activation: builders=%d restarts=%d", fixture.builders.loads, controller.restarts)
+	}
+}
+
 func TestInstallerRemovesFirstConfigurationAfterHandshakeFailure(t *testing.T) {
 	t.Parallel()
 
@@ -305,6 +343,24 @@ func TestInstallerRejectsInvalidConfigurationBeforeSwitchingRelease(t *testing.T
 	}
 	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("release remains after configuration rejection: %v", err)
+	}
+}
+
+func TestInstallerRunsCandidateSandboxPreflightBeforeLoadingOrPublishing(t *testing.T) {
+	t.Parallel()
+
+	fixture := makeInstallFixture(t)
+	controller := &fakeController{}
+	installer := fixture.installer(controller)
+	installer.Preflight = fakeSandboxPreflight{err: errors.New("corrupt retained Sandbox metadata")}
+	if _, err := installer.Install(context.Background()); err == nil || !strings.Contains(err.Error(), "candidate Host protocol") {
+		t.Fatalf("candidate Sandbox preflight failure was accepted: %v", err)
+	}
+	if fixture.builders.loads != 0 || controller.restarts != 0 || controller.stops != 0 {
+		t.Fatalf("preflight failure crossed activation boundary: builders=%d restarts=%d stops=%d", fixture.builders.loads, controller.restarts, controller.stops)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.paths.Releases, testTag)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preflight failure published candidate release: %v", err)
 	}
 }
 
@@ -415,7 +471,8 @@ func makeInstallFixture(t *testing.T) installFixture {
 func (fixture installFixture) installer(controller ServiceController) Installer {
 	return Installer{
 		Paths: fixture.paths, Config: fixture.config, Controller: controller,
-		Builders: fakeBuilderFactory{manager: fixture.builders},
+		Builders:  fakeBuilderFactory{manager: fixture.builders},
+		Preflight: fakeSandboxPreflight{},
 	}
 }
 

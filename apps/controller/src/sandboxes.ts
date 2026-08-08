@@ -88,6 +88,9 @@ export class SandboxStore extends Context.Service<
 		readonly get: (
 			sandboxId: typeof SandboxId.Type,
 		) => Effect.Effect<Sandbox, SandboxNotFound | SandboxStorageError>;
+		readonly discard: (
+			sandboxId: typeof SandboxId.Type,
+		) => Effect.Effect<Sandbox, SandboxNotFound | SandboxStorageError>;
 		readonly desiredForHost: (
 			hostId: typeof HostId.Type,
 		) => Effect.Effect<
@@ -190,6 +193,34 @@ export const SandboxStoreLive = Layer.effect(
 			}),
 
 			get,
+
+			discard: Effect.fn("SandboxStore.discard")(function* (sandboxId) {
+				return yield* sql
+					.withTransaction(
+						Effect.gen(function* () {
+							const existing = yield* get(sandboxId);
+							if (existing.desiredState === "destroyed") return existing;
+							yield* sql`
+								UPDATE sandboxes
+								SET desired_state = 'destroyed',
+									desired_revision = ${existing.desiredRevision + 1},
+									observed_lifecycle = 'destroying'
+								WHERE sandbox_id = ${sandboxId}
+							`.pipe(Effect.mapError(storageError("discard Sandbox")));
+							yield* bumpDesiredRevision(existing.hostId);
+							return yield* get(sandboxId).pipe(
+								Effect.catchTag("SandboxNotFound", (cause) =>
+									Effect.fail(storageError("read discarded Sandbox")(cause)),
+								),
+							);
+						}),
+					)
+					.pipe(
+						Effect.catchTag("SqlError", (cause) =>
+							Effect.fail(storageError("discard Sandbox transaction")(cause)),
+						),
+					);
+			}),
 
 			desiredForHost: Effect.fn("SandboxStore.desiredForHost")(function* (hostId) {
 				const revisionRows = yield* sql<typeof HostDesiredRevisionRow.Type>`

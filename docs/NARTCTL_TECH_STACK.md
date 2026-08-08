@@ -743,10 +743,12 @@ Controller authorization. Host accepts it only when strict JSON decoding,
 directory identity, current platform and Guest protocol, disk path and exact
 size, canonical boot arguments, Guest socket identity, and kernel availability
 all agree. A missing envelope is reported as `recoveryState: "missing"`; a
-valid envelope is `ready`; corruption, incompatibility, irregular file type, or
-contradiction fails the snapshot closed. The Controller persists this evidence
-and emits `cold-boot-disk` only for a retained disk whose recovery state is
-`ready`. This increment still performs no adoption, boot, stop, or deletion.
+valid envelope is `ready`; a structurally valid older Guest protocol is
+`incompatible`; corruption, irregular file type, identity mismatch, or
+contradiction still fails the snapshot closed. The Controller persists this
+evidence and emits `cold-boot-disk` only for a retained disk whose recovery
+state is `ready`. This increment still performs no adoption, boot, stop, or
+deletion.
 
 Protocol version 6 adds the durable WorkOrder execution-ownership graph to the
 authenticated Host session. Controller stores the WorkOrder, singleton
@@ -857,6 +859,28 @@ retaining the last accepted restart evidence, observed Sandbox inventory, and
 explained recovery plan. A Host that has never begun resync returns not found
 rather than synthesizing an empty result. This command is read-only: it does not
 adopt, boot, stop, discard, or otherwise change a Sandbox.
+
+Protocol version 9 closes the retained-Guest upgrade failure mode. A candidate
+Host no longer aborts its authenticated session merely because one otherwise
+valid retained Sandbox was written by an older Guest protocol. The inventory
+row carries that exact Guest protocol, and the Controller persists a blocked
+`needs-guest-upgrade` recovery plan while keeping the Host synchronized. The
+owner may retain the Sandbox or run `nartctl sandbox discard <sandbox-id>`.
+Discard is intentionally narrower than cancellation: the Controller accepts it
+only for a terminal placement attempt, advances the Sandbox to a new
+`destroyed` desired revision, and the Host stops the exact Firecracker runtime,
+removes only that Sandbox's retained state, releases its capacity reservation,
+and reports one final `destroyed` observation. Replay is idempotent, and the
+remaining immutable launch row cannot recreate a destroyed Sandbox.
+
+The root-owned Host installer runs the candidate protocol's read-only Sandbox
+inventory before loading the candidate builder, publishing a release, switching
+`current`, or restarting systemd. Valid older Guest metadata produces an
+explicit owner-recovery warning and does not block the upgrade; corrupt or
+contradictory retained metadata blocks before activation. This candidate
+preflight and the runtime quarantine use the same collector, preventing a
+release from passing installation and then entering a reconnect loop on the
+same retained state.
 
 The Host also maintains `<dataDir>/host-lifecycle.json` as a strict, bounded,
 owner-only, atomically replaced lifecycle marker. It contains schema version 1,
@@ -1475,6 +1499,12 @@ A builder-load, release-switch, restart, or handshake failure restores
 restarting the prior service and reporting the attempted version. Retain the
 active release and the immediately preceding successful release; prune older
 application releases only after a successful handshake.
+
+Before any release mutation, the helper also inspects every retained Sandbox
+with the staged release's protocol. This preflight occurs before builder load or
+release publication. An older but valid Guest is returned as a bounded warning
+for Controller-owned recovery; malformed identity or recovery metadata aborts
+the install without switching the active release.
 
 Tower's owner-run installer stages one attempt at
 `/var/tmp/nartctl-installer/incoming`, owned by `nartctower:nartctower` with mode

@@ -47,6 +47,7 @@ import {
 	SandboxExerciseStore,
 	StartSandboxExerciseInput,
 } from "./sandbox-exercises.js";
+import { SandboxStore } from "./sandboxes.js";
 import {
 	InitialPlacement,
 	type PlacedWorkOrder,
@@ -76,6 +77,7 @@ const encodeEnrollment = HttpServerResponse.schemaJson(HostEnrollment);
 const encodeEnvironment = HttpServerResponse.schemaJson(EnvironmentRevision);
 const encodeBaseImageBuild = HttpServerResponse.schemaJson(BaseImageBuild);
 const encodeSandboxExercise = HttpServerResponse.schemaJson(SandboxExercise);
+const encodeSandbox = HttpServerResponse.schemaJson(Sandbox);
 const encodeHostRecovery = HttpServerResponse.schemaJson(HostRecoveryResponse);
 const UserApiWorkOrderExecution = Schema.Struct({
 	launch: Schema.Struct({
@@ -435,6 +437,33 @@ const getWorkOrder = Effect.gen(function* () {
 	),
 );
 
+const discardSandbox = Effect.gen(function* () {
+	const parameters = yield* HttpRouter.schemaPathParams(Schema.Struct({ sandboxId: SandboxId }), {
+		onExcessProperty: "error",
+	});
+	const sandboxes = yield* SandboxStore;
+	const sandbox = yield* sandboxes.get(parameters.sandboxId);
+	const workOrders = yield* WorkOrderStore;
+	const placed = yield* workOrders.getPlacedWorkOrder(sandbox.workOrderId);
+	if (
+		placed.placement.attempt.state === "pending" ||
+		placed.placement.attempt.state === "running"
+	) {
+		return yield* errorResponse(409, "Active WorkOrder Sandboxes cannot be discarded");
+	}
+	return yield* encodeSandbox(yield* sandboxes.discard(parameters.sandboxId), { status: 202 });
+}).pipe(
+	Effect.catchTag("SchemaError", () => errorResponse(400, "Sandbox ID is invalid")),
+	Effect.catchTag("SandboxNotFound", () => errorResponse(404, "Sandbox was not found")),
+	Effect.catchTag("WorkOrderOwnershipNotFound", () =>
+		errorResponse(409, "Sandbox WorkOrder ownership was not found"),
+	),
+	Effect.catchTag("SandboxStorageError", () => errorResponse(500, "Sandbox storage failed")),
+	Effect.catchTag("WorkOrderOwnershipStorageError", () =>
+		errorResponse(500, "WorkOrder storage failed"),
+	),
+);
+
 const getHostRecovery = Effect.gen(function* () {
 	const parameters = yield* HttpRouter.schemaPathParams(
 		Schema.Struct({ hostName: NonEmptyString }),
@@ -475,6 +504,7 @@ export const userApiRoutes = (incarnationId: typeof IncarnationId.Type) =>
 		HttpRouter.add("GET", "/v1/sandbox-exercises/:exerciseId", getSandboxExercise),
 		HttpRouter.add("POST", "/v1/work-orders", startWorkOrder),
 		HttpRouter.add("GET", "/v1/work-orders/:workOrderId", getWorkOrder),
+		HttpRouter.add("POST", "/v1/sandboxes/:sandboxId/discard", discardSandbox),
 		HttpRouter.add("GET", "/v1/recovery/hosts/:hostName", getHostRecovery),
 	);
 

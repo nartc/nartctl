@@ -92,6 +92,14 @@ layer(testLayer)("Controller Sandbox storage", (it) => {
 			if (rebound._tag !== "SandboxConflict") return assert.fail("expected SandboxConflict");
 			assert.match(rebound.detail, /immutable identity/);
 			assert.deepStrictEqual(yield* sandboxes.get(initial.id), parked);
+
+			const discarded = yield* sandboxes.discard(initial.id);
+			assert.strictEqual(discarded.desiredState, "destroyed");
+			assert.strictEqual(discarded.desiredRevision, 3);
+			assert.strictEqual(discarded.observedLifecycle, "destroying");
+			assert.deepStrictEqual(yield* sandboxes.discard(initial.id), discarded);
+			desired = yield* sandboxes.desiredForHost(host.hostId);
+			assert.strictEqual(desired.revision, 3);
 		}),
 	);
 });

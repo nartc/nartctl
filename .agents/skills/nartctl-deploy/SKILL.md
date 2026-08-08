@@ -21,6 +21,8 @@ the previous successful release for rollback.
 5. Give live-machine commands one bounded step at a time. Let the owner run
    commands in their existing Host SSH terminal unless direct access was
    explicitly authorized.
+6. Before mutation, capture `nartctl recovery get HOST`. If retained Sandboxes
+   exist, record their IDs, recovery states, Guest protocols, and dispositions.
 
 ## Check the privileged-helper boundary
 
@@ -88,8 +90,11 @@ NARTCTL_GITHUB_TOKEN="$(op read 'op://Chau Personal/nartc GitHub PAT/api_pat')" 
 ```
 
 Require the Host status to report the same version and commit, the expected
-protocol, `ready: true`, and no unexplained warning. Record the builder-image ID,
-config digest, PID, and previous tag.
+protocol, `ready: true`, and no unexplained warning. A candidate-preflight
+warning for an exact Sandbox with an older Guest protocol is expected only when
+the post-install recovery plan reports that same Sandbox as
+`needs-guest-upgrade`; all other warnings are blockers. Record the builder-image
+ID, config digest, PID, and previous tag.
 
 ## Restart and verify the Controller
 
@@ -102,6 +107,9 @@ config digest, PID, and previous tag.
    connected to that exact incarnation.
 5. Keep the previous M5 and Host releases intact until the new release passes
    its live acceptance.
+6. Re-run `nartctl recovery get HOST`. Resolve a terminal incompatible Sandbox
+   only through `nartctl sandbox discard SANDBOX_ID`; never manually remove Host
+   state. Active attempts require a separate owner decision and are blockers.
 
 ## Blockers
 

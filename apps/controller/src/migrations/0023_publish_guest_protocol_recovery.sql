@@ -1,0 +1,1 @@
+ALTER TABLE host_sandbox_inventory_v2 RENAME TO host_sandbox_inventory;

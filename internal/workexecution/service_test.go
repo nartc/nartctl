@@ -230,6 +230,22 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 		t.Fatalf("terminal WorkOrder result was not replayed exactly: %+v", replayed)
 	}
 	sessions.Replace(intent.SandboxID, nil)
+	if err := service.ReleaseReservation(intent.WorkOrderID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store.Delete(intent.SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	desired.Sandboxes[0].DesiredState = "destroyed"
+	desired.Sandboxes[0].DesiredRevision++
+	desired.Sandboxes[0].ObservedLifecycle = "destroying"
+	destroyed, err := service.Reconcile(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(destroyed) != 0 || runtime.creates != 1 || listeners.listens != 1 || images.calls != 1 {
+		t.Fatalf("destroyed Sandbox launch was recreated: %+v", destroyed)
+	}
 }
 
 func runWorkGit(t *testing.T, directory string, arguments ...string) string {

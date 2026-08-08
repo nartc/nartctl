@@ -69,6 +69,9 @@ const main = Effect.fn("Cli.main")(function* () {
 	if (command._tag === "GetWorkOrder") {
 		return yield* Console.log(JSON.stringify(yield* client.getWorkOrder(command.workOrderId)));
 	}
+	if (command._tag === "DiscardSandbox") {
+		return yield* Console.log(JSON.stringify(yield* client.discardSandbox(command.sandboxId)));
+	}
 	return yield* Console.log(JSON.stringify(yield* client.getSandboxExercise(command.exerciseId)));
 });
 

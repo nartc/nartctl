@@ -167,6 +167,22 @@ it.effect("parses exact Sandbox exercise lookup", () =>
 	}),
 );
 
+it.effect("parses an explicit Sandbox discard", () =>
+	Effect.gen(function* () {
+		const command = yield* parseCliArguments([
+			"sandbox",
+			"discard",
+			"33333333-3333-4333-8333-333333333333",
+		]);
+
+		assert.strictEqual(command._tag, "DiscardSandbox");
+		if (command._tag !== "DiscardSandbox") {
+			return assert.fail("expected DiscardSandbox");
+		}
+		assert.strictEqual(command.sandboxId, "33333333-3333-4333-8333-333333333333");
+	}),
+);
+
 it.effect("parses WorkOrder submission from a reviewed file", () =>
 	Effect.gen(function* () {
 		const command = yield* parseCliArguments([

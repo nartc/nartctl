@@ -173,4 +173,37 @@ describe("Sandbox recovery planning", () => {
 			assert.match(wrongHost.detail, /belongs to Host/);
 		}),
 	);
+
+	it.effect("turns an older retained Guest into owner-visible recovery evidence", () =>
+		Effect.gen(function* () {
+			const id = sandboxId("30000000-0000-4000-8000-000000000001");
+			const plans = yield* planSandboxRecovery(
+				hostId,
+				bootId,
+				incarnationId,
+				[desired(id, "running")],
+				[
+					decodeInventory({
+						sandboxId: id,
+						diskState: "present",
+						diskSizeBytes: 4294967296,
+						recoveryState: "incompatible",
+						guestProtocolVersion: 8,
+						runtimeState: "running",
+						process: {
+							pid: 233893,
+							startTimeTicks: 123456,
+							executablePath: "/usr/local/bin/firecracker",
+						},
+						runtimeReason: "process-identity-matched",
+					}),
+				],
+				plannedAt,
+			);
+			assert.strictEqual(plans.length, 1);
+			assert.strictEqual(plans[0]?.disposition, "blocked");
+			assert.strictEqual(plans[0]?.condition, "needs-guest-upgrade");
+			assert.match(plans[0]?.reason ?? "", /Retry fresh, Retain, or Discard/);
+		}),
+	);
 });

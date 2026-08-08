@@ -54,6 +54,7 @@ export const controllerAppLayer = (
 				enrollmentLayer,
 				baseImageLayer,
 				sandboxExerciseLayer,
+				sandboxLayer,
 				hostResyncLayer,
 				workOrderLayer,
 			),

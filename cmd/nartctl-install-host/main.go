@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -14,6 +15,9 @@ import (
 	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/hostinstall"
+	"github.com/nartc/nartctl/internal/hostinventory"
+	"github.com/nartc/nartctl/internal/protocol"
+	"github.com/nartc/nartctl/internal/runner/firecracker"
 )
 
 const (
@@ -78,6 +82,7 @@ func run() error {
 		},
 		Controller: controller,
 		Builders:   dockerBuilderFactory{},
+		Preflight:  sandboxPreflight{},
 	}).Install(ctx)
 	if err != nil {
 		return err
@@ -86,6 +91,35 @@ func run() error {
 		SchemaVersion int         `json:"schemaVersion"`
 		Result        interface{} `json:"result"`
 	}{SchemaVersion: 1, Result: result})
+}
+
+type sandboxPreflight struct{}
+
+func (sandboxPreflight) Inspect(
+	ctx context.Context,
+	config host.Config,
+	protocolVersion int,
+) ([]protocol.ObservedSandboxInventory, error) {
+	bootID, err := host.LoadBootID(host.DefaultBootIDPath)
+	if err != nil {
+		return nil, err
+	}
+	runtimeDirectory := filepath.Join(config.Storage.DataDir, "runtime")
+	nativeRuntime, err := firecracker.New(firecracker.Options{
+		FirecrackerPath: config.Firecracker.BinaryPath,
+		StateDir:        runtimeDirectory,
+		BootID:          bootID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return (hostinventory.Collector{
+		DataDirectory:    config.Storage.DataDir,
+		RuntimeDirectory: runtimeDirectory,
+		Platform:         config.Platform,
+		ProtocolVersion:  protocolVersion,
+		Runtime:          nativeRuntime,
+	}).Collect(ctx)
 }
 
 type dockerBuilderFactory struct{}

@@ -93,6 +93,7 @@ func (collector Collector) Collect(ctx context.Context) ([]protocol.ObservedSand
 			SandboxID: id, Platform: collector.Platform,
 			ProtocolVersion: collector.ProtocolVersion, DiskPath: diskPath,
 		})
+		var guestProtocolError sandboxrecovery.GuestProtocolIncompatibilityError
 		switch {
 		case recoveryErr == nil:
 			if entry.DiskState != "present" {
@@ -100,6 +101,13 @@ func (collector Collector) Collect(ctx context.Context) ([]protocol.ObservedSand
 			}
 			entry.RecoveryState = "ready"
 		case errors.Is(recoveryErr, os.ErrNotExist):
+		case errors.As(recoveryErr, &guestProtocolError):
+			if entry.DiskState != "present" {
+				return nil, fmt.Errorf("Sandbox %s incompatible recovery envelope exists without a retained disk", id)
+			}
+			guestProtocolVersion := guestProtocolError.GuestProtocolVersion
+			entry.RecoveryState = "incompatible"
+			entry.GuestProtocolVersion = &guestProtocolVersion
 		default:
 			return nil, fmt.Errorf("inspect Sandbox %s recovery envelope: %w", id, recoveryErr)
 		}

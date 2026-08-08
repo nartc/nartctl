@@ -41,6 +41,20 @@ const sandboxInventory = Schema.decodeUnknownSync(Schema.Array(ObservedSandboxIn
 		},
 		runtimeReason: "process-absent",
 	},
+	{
+		sandboxId: "44444444-4444-4444-8444-444444444444",
+		diskState: "present",
+		diskSizeBytes: 4294967296,
+		recoveryState: "incompatible",
+		guestProtocolVersion: 8,
+		runtimeState: "running",
+		process: {
+			pid: 233893,
+			startTimeTicks: 123456,
+			executablePath: "/usr/local/bin/firecracker",
+		},
+		runtimeReason: "process-identity-matched",
+	},
 ]);
 const desiredSandbox = Schema.decodeUnknownSync(Sandbox)({
 	id: "33333333-3333-4333-8333-333333333333",
@@ -50,6 +64,15 @@ const desiredSandbox = Schema.decodeUnknownSync(Sandbox)({
 	desiredState: "running",
 	desiredRevision: 12,
 	observedLifecycle: "recovering",
+});
+const incompatibleSandbox = Schema.decodeUnknownSync(Sandbox)({
+	id: "44444444-4444-4444-8444-444444444444",
+	workOrderId: "66666666-6666-4666-8666-666666666666",
+	hostId,
+	templateRevisionId: "77777777-7777-4777-8777-777777777777",
+	desiredState: "running",
+	desiredRevision: 4,
+	observedLifecycle: "ready",
 });
 
 const sqlLayer = SqliteClient.layer({ filename: ":memory:" });
@@ -91,7 +114,7 @@ layer(testLayer)("Host resync state", (it) => {
 				firstBootId,
 				firstIncarnationId,
 				unknownRestartEvidence,
-				[desiredSandbox],
+				[desiredSandbox, incompatibleSandbox],
 				sandboxInventory,
 				at("2026-08-06T10:01:01Z"),
 			);
@@ -102,6 +125,8 @@ layer(testLayer)("Host resync state", (it) => {
 			assert.strictEqual(synchronized.recoveryPlans[0]?.observed, true);
 			assert.strictEqual(synchronized.recoveryPlans[0]?.desiredState, "running");
 			assert.strictEqual(synchronized.recoveryPlans[0]?.desiredRevision, 12);
+			assert.strictEqual(synchronized.recoveryPlans[1]?.condition, "needs-guest-upgrade");
+			assert.strictEqual(synchronized.sandboxInventory[1]?.guestProtocolVersion, 8);
 
 			const restartedController = yield* resyncs.begin(
 				hostId,

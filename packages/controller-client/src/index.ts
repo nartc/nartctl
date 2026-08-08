@@ -3,6 +3,7 @@ import {
 	BaseImageBuildId,
 	BaseImageId,
 	BootId,
+	ConditionKind,
 	EnvironmentId,
 	EnvironmentRevision,
 	EnvironmentRevisionId,
@@ -225,6 +226,7 @@ export class ControllerSandboxRecoveryPlan extends Schema.Class<ControllerSandbo
 	desiredRevision: Schema.optionalKey(NonNegativeInteger),
 	observed: Schema.Boolean,
 	disposition: ControllerSandboxRecoveryDisposition,
+	condition: Schema.optionalKey(ConditionKind),
 	reason: NonEmptyString,
 	plannedAt: Timestamp,
 }) {}
@@ -281,6 +283,9 @@ export interface ControllerClient {
 	readonly getWorkOrder: (
 		workOrderId: typeof WorkOrderId.Type,
 	) => Effect.Effect<ControllerPlacedWorkOrder, ControllerClientError>;
+	readonly discardSandbox: (
+		sandboxId: typeof SandboxId.Type,
+	) => Effect.Effect<Sandbox, ControllerClientError>;
 	readonly getHostRecovery: (
 		hostName: typeof NonEmptyString.Type,
 	) => Effect.Effect<ControllerHostRecovery, ControllerClientError>;
@@ -434,6 +439,10 @@ export const makeControllerClient = (baseUrl: URL): ControllerClient => ({
 			}),
 			"get-work-order",
 		).pipe(Effect.flatMap(decodeResponse(ControllerPlacedWorkOrder, "get-work-order"))),
+	discardSandbox: (sandboxId) =>
+		jsonPost(new URL(`v1/sandboxes/${sandboxId}/discard`, baseUrl), {}, "discard-sandbox").pipe(
+			Effect.flatMap(decodeResponse(Sandbox, "discard-sandbox")),
+		),
 	getHostRecovery: (hostName) =>
 		requestJson(
 			new Request(new URL(`v1/recovery/hosts/${encodeURIComponent(hostName)}`, baseUrl), {

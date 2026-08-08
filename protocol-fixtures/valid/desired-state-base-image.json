@@ -1,6 +1,6 @@
 {
 	"_tag": "DesiredState",
-	"protocolVersion": 8,
+	"protocolVersion": 9,
 	"incarnationId": "99999999-9999-4999-8999-999999999999",
 	"mode": "reconcile",
 	"revision": 1,

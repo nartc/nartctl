@@ -76,6 +76,9 @@ func (service *Service) Reconcile(ctx context.Context, desired protocol.DesiredS
 		if err != nil {
 			return nil, err
 		}
+		if ownership.sandbox.DesiredState != "running" {
+			continue
+		}
 		accepted, present := stateBySandbox[intent.SandboxID]
 		if !present {
 			accepted, err = service.accept(ctx, intent, ownership)
@@ -363,6 +366,17 @@ func (service *Service) holdReservation(workOrderID protocol.RandomID, reservati
 		service.reservations = make(map[protocol.RandomID]*host.Reservation)
 	}
 	service.reservations[workOrderID] = reservation
+}
+
+func (service *Service) ReleaseReservation(workOrderID protocol.RandomID) error {
+	service.reservationMutex.Lock()
+	reservation := service.reservations[workOrderID]
+	delete(service.reservations, workOrderID)
+	service.reservationMutex.Unlock()
+	if reservation == nil {
+		return nil
+	}
+	return reservation.Release()
 }
 
 func (service *Service) nowTimestamp() protocol.Timestamp {

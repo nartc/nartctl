@@ -20,6 +20,7 @@ import (
 	"github.com/nartc/nartctl/internal/baseimage"
 	"github.com/nartc/nartctl/internal/host"
 	"github.com/nartc/nartctl/internal/imagebuilder"
+	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/release"
 )
 
@@ -67,6 +68,10 @@ type BuilderManagerFactory interface {
 	ForConfig(host.Config) (BuilderManager, error)
 }
 
+type SandboxPreflight interface {
+	Inspect(context.Context, host.Config, int) ([]protocol.ObservedSandboxInventory, error)
+}
+
 type Paths struct {
 	Staging  string
 	Releases string
@@ -84,6 +89,7 @@ type Installer struct {
 	Config     ConfigTarget
 	Controller ServiceController
 	Builders   BuilderManagerFactory
+	Preflight  SandboxPreflight
 }
 
 type Result struct {
@@ -185,6 +191,24 @@ func (installer Installer) Install(ctx context.Context) (result Result, resultEr
 	defer func() {
 		_ = os.Remove(stagedConfigPath)
 	}()
+	preflightInventory, err := installer.Preflight.Inspect(ctx, stagedConfig, manifest.ProtocolVersion)
+	if err != nil {
+		return Result{}, fmt.Errorf("inspect retained Sandboxes with candidate Host protocol: %w", err)
+	}
+	preflightWarnings := make([]string, 0)
+	for _, sandbox := range preflightInventory {
+		if sandbox.RecoveryState == "incompatible" && sandbox.GuestProtocolVersion != nil {
+			preflightWarnings = append(
+				preflightWarnings,
+				fmt.Sprintf(
+					"Sandbox %s requires owner recovery because Guest protocol %d is incompatible with candidate Host protocol %d",
+					sandbox.SandboxID,
+					*sandbox.GuestProtocolVersion,
+					manifest.ProtocolVersion,
+				),
+			)
+		}
+	}
 	builderManager, err := installer.Builders.ForConfig(stagedConfig)
 	if err != nil {
 		return Result{}, fmt.Errorf("configure image-builder manager: %w", err)
@@ -266,7 +290,7 @@ func (installer Installer) Install(ctx context.Context) (result Result, resultEr
 		Tag:            manifest.Tag,
 		PreviousTag:    previousTag,
 		Status:         status,
-		Warnings:       []string{},
+		Warnings:       preflightWarnings,
 		BuilderImageID: builderInstallation.ImageID,
 	}
 	if err := installer.commitConfiguration(configChange); err != nil {
@@ -288,6 +312,9 @@ func (installer Installer) validate() error {
 	}
 	if installer.Builders == nil {
 		return errors.New("image-builder manager factory is required")
+	}
+	if installer.Preflight == nil {
+		return errors.New("Sandbox preflight is required")
 	}
 	for name, path := range map[string]string{
 		"staging":  installer.Paths.Staging,
