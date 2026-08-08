@@ -1596,7 +1596,7 @@ Create the first request outside the repository so no runtime ID becomes
 tracked. Replace `<successful-build-id>` only after the fresh build succeeds:
 
 ```sh
-first_work_request="$(mktemp /tmp/nartctl-first-work.XXXXXX.json)"
+first_work_request="$(mktemp /tmp/nartctl-first-work.XXXXXX)"
 
 jq -n \
   --arg buildId '<successful-build-id>' \
@@ -1631,6 +1631,36 @@ no timeout or truncation, and stdout decoding to
 path, but not yet a coding-agent run: repository materialization, Host SSH
 relay, Template Init/readiness, Pi/HarnessSession, previews, and follow-ups are
 the next slices.
+
+#### Observed v0.11.1 first-WorkOrder proof
+
+The production proof completed on 2026-08-07/08 with release `v0.11.1`, commit
+`f2030dd95412e4f01ffa68d9fd0485e9df9926fd`, and protocol 7:
+
+- fresh base-image build `9da7e3d9-968b-4f6e-9aa8-cdbac0752eae`
+  published base image
+  `961c961d73e631a23a24727b2571a57d0812b70b54733f4d6419fde4674d9340`;
+- WorkOrder `7ca09054-d94f-40be-bbff-f9f55462a201` was atomically placed on
+  Tower as Sandbox `6d5a5dd7-c9cd-43f2-896e-fb485d4be746`;
+- Guest boot `c3166fcb-ccf0-4d2b-a624-a98736e80eef` ran the bounded command,
+  returned exit code zero without timeout or truncation, and returned stdout
+  `nartctl-first-work-order\n`;
+- `accepted-work.json`, `runner.json`, the 4 GiB `disk.raw`,
+  `work-order-result.json`, Firecracker `state.json`, and `console.log` were
+  private mode `0600` files owned by `nartctl:nartctl`;
+- the successful Sandbox remained running as one Firecracker process, and its
+  Guest console was readable from the Host-owned `console.log`;
+- after restarting only the Controller, Tower authenticated the new Controller
+  incarnation and replayed the same terminal WorkOrder without creating a new
+  attempt, epoch, Guest boot, command execution, or VM; and
+- the result remained byte-for-byte unchanged at SHA-256
+  `e585b0254704d64814b31cf110a9ea795de2d48809243a0328ff4845a2774ad0`,
+  mtime epoch `1786147747`, and size `1319`, while the retained Firecracker PID
+  remained `233893`.
+
+On macOS, the six `X` characters in an explicit `mktemp` template must terminate
+the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
+command above deliberately uses `.XXXXXX` with no suffix.
 
 This exact bootstrap is the Phase 1 Tower path: Linux AMD64, systemd, KVM, and
 Fedora with SELinux enforcing. Some underlying conventions also exist on other
