@@ -1667,9 +1667,11 @@ M5, Tower, Guest, image builder, and a fresh Git-capable base image. The current
 Git. This proof is still networkless and does not require Tower's 1Password
 agent to be unlocked.
 
-The reviewed `v0.12.0` fixture is
-`deploy/environments/buildpack-deps-trixie-scm-v0.12.0.json`. It pins Docker's
-official Linux AMD64 `buildpack-deps:trixie-scm` manifest to
+The current matched fixture is
+`deploy/environments/buildpack-deps-trixie-scm-v0.12.2.json`. It advances the
+same Environment to revision 2 and names the protocol-9 Guest from the installed
+`v0.12.2` release. It pins Docker's official Linux AMD64
+`buildpack-deps:trixie-scm` manifest to
 `sha256:8f6dd7e896309988842cae236958aa8b132a68a8277a1fcb250a3644d54947c5`;
 the mutable tag is documentation only and is never sent to the Host.
 
