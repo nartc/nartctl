@@ -39,6 +39,7 @@ type Service struct {
 	Runtime         runner.PlatformRuntime
 	Guests          workrecovery.GuestListenerFactory
 	GuestSessions   *workrecovery.GuestSessionRegistry
+	SSHAgent        guest.SSHAgentRoundTripper
 	Store           workrecovery.AcceptanceStore
 	Now             func() time.Time
 
@@ -206,12 +207,17 @@ func (service *Service) execute(ctx context.Context, intent protocol.WorkOrderLa
 		return protocol.ObservedWorkOrderExecution{}, state, errors.New("accepted repository materialization has no launch intent")
 	}
 	output := make([]protocol.SandboxCommandOutput, 0)
+	sshAgent, err := service.sshAgentForState(state)
+	if err != nil {
+		observation, failed, persistErr := service.fail(state, intent, err, state.Sandbox.GuestBootID, nil)
+		return observation, failed, persistErr
+	}
 	commandContext, cancel := context.WithTimeout(ctx, time.Duration(intent.Command.TimeoutSeconds+5)*time.Second)
 	defer cancel()
 	result, runErr := client.RunCommand(commandContext, guest.Command{
 		Argv: intent.Command.Argv, WorkingDirectory: intent.Command.WorkingDirectory,
 		Environment: intent.Command.Environment, Timeout: time.Duration(intent.Command.TimeoutSeconds) * time.Second,
-		MaxOutputBytes: intent.Command.MaxOutputBytes,
+		MaxOutputBytes: intent.Command.MaxOutputBytes, SSHAgent: sshAgent,
 	}, func(chunk guest.OutputChunk) error {
 		output = append(output, protocol.SandboxCommandOutput{
 			Sequence: chunk.Sequence, Stream: chunk.Stream, DataBase64: base64.StdEncoding.EncodeToString(chunk.Data),
@@ -251,6 +257,48 @@ func (service *Service) execute(ctx context.Context, intent protocol.WorkOrderLa
 		GuestBootID: state.Sandbox.GuestBootID, Repository: state.Repository, Command: &command,
 		Detail: detail,
 	}, state, nil
+}
+
+type subjectScopedSSHAgent struct {
+	upstream         guest.SSHAgentRoundTripper
+	sandboxID        protocol.RandomID
+	attemptID        protocol.RandomID
+	executionEpochID protocol.RandomID
+	fencingToken     protocol.RandomID
+}
+
+func (relay subjectScopedSSHAgent) RoundTrip(ctx context.Context, request []byte) ([]byte, error) {
+	if relay.upstream == nil || relay.sandboxID == "" || relay.attemptID == "" ||
+		relay.executionEpochID == "" || relay.fencingToken == "" {
+		return nil, errors.New("SSH-agent relay subject is incomplete")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return relay.upstream.RoundTrip(ctx, request)
+}
+
+func (service *Service) sshAgentForState(state workrecovery.AcceptedState) (guest.SSHAgentRoundTripper, error) {
+	if service.SSHAgent == nil {
+		return nil, nil
+	}
+	if state.Sandbox.CurrentAttemptID == nil || *state.Sandbox.CurrentAttemptID != state.Attempt.ID ||
+		state.Sandbox.CurrentEpochID == nil {
+		return nil, errors.New("WorkOrder SSH-agent relay lacks current Sandbox ownership")
+	}
+	for _, epoch := range state.Epochs {
+		if epoch.ID != *state.Sandbox.CurrentEpochID {
+			continue
+		}
+		if epoch.AttemptID != state.Attempt.ID || state.Attempt.State != "running" || epoch.State != "running" {
+			return nil, errors.New("WorkOrder SSH-agent relay subject is not running")
+		}
+		return subjectScopedSSHAgent{
+			upstream: service.SSHAgent, sandboxID: state.Sandbox.ID, attemptID: state.Attempt.ID,
+			executionEpochID: epoch.ID, fencingToken: epoch.FencingToken,
+		}, nil
+	}
+	return nil, errors.New("WorkOrder SSH-agent relay execution epoch is missing")
 }
 
 func (service *Service) connectGuest(ctx context.Context, intent protocol.WorkOrderLaunchIntent, state workrecovery.AcceptedState) (workrecovery.AcceptedState, *guest.Client, error) {

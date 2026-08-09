@@ -31,8 +31,16 @@ type Agent struct {
 }
 
 func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) error {
-	defer connection.Close()
-	stopCancellation := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	connectionContext, cancel := context.WithCancel(ctx)
+	router := newAgentResponseRouter()
+	var operations sync.WaitGroup
+	defer func() {
+		cancel()
+		router.close(errors.New("Guest transport closed"))
+		_ = connection.Close()
+		operations.Wait()
+	}()
+	stopCancellation := context.AfterFunc(connectionContext, func() { _ = connection.Close() })
 	defer stopCancellation()
 	encodedHello, err := jsonForValidation(agent.Hello)
 	if err != nil {
@@ -50,6 +58,7 @@ func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) err
 		return fmt.Errorf("write GuestHello: %w", err)
 	}
 	reader := bufio.NewReaderSize(connection, 64*1024)
+	active := make(chan struct{}, 1)
 	for {
 		encoded, err := readFrame(reader)
 		if err != nil {
@@ -64,14 +73,39 @@ func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) err
 			if request.SandboxID != agent.Hello.SandboxID {
 				return errors.New("Guest request Sandbox ID does not match this Guest")
 			}
-			if err := agent.runCommand(ctx, writer, request); err != nil {
-				return err
+			select {
+			case active <- struct{}{}:
+			default:
+				return errors.New("Guest received a command while another operation is active")
 			}
+			operations.Add(1)
+			go func() {
+				defer operations.Done()
+				result, err := agent.runCommand(connectionContext, writer, router, request)
+				<-active
+				if err == nil {
+					err = writer.write(result)
+				}
+				if err != nil {
+					_ = connection.Close()
+				}
+			}()
 		case protocol.GuestRepositoryMaterializeRequest:
 			if request.SandboxID != agent.Hello.SandboxID {
 				return errors.New("Guest request Sandbox ID does not match this Guest")
 			}
-			if err := agent.materializeRepository(ctx, writer, request); err != nil {
+			select {
+			case active <- struct{}{}:
+			default:
+				return errors.New("Guest received repository materialization while another operation is active")
+			}
+			if err := agent.materializeRepository(connectionContext, writer, request); err != nil {
+				<-active
+				return err
+			}
+			<-active
+		case protocol.GuestSSHAgentResponse:
+			if err := router.deliver(request); err != nil {
 				return err
 			}
 		default:
@@ -113,16 +147,32 @@ func boundedRepositoryDetail(detail string) string {
 	return detail[:end]
 }
 
-func (agent Agent) runCommand(parent context.Context, writer *frameWriter, request protocol.GuestCommandRequest) error {
+func (agent Agent) runCommand(
+	parent context.Context,
+	writer *frameWriter,
+	router *agentResponseRouter,
+	request protocol.GuestCommandRequest,
+) (protocol.GuestCommandResult, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(request.TimeoutSeconds)*time.Second)
 	defer cancel()
-
 	command := exec.CommandContext(ctx, request.Argv[0], request.Argv[1:]...)
 	command.Dir = request.WorkingDirectory
 	if agent.RootDirectory != "" && agent.RootDirectory != "/" && request.WorkingDirectory != "" {
 		command.Dir = filepath.Join(agent.RootDirectory, strings.TrimPrefix(request.WorkingDirectory, "/"))
 	}
-	command.Env = mergedEnvironment(request.Environment)
+	environment := make(map[string]string, len(request.Environment)+1)
+	for name, value := range request.Environment {
+		environment[name] = value
+	}
+	if request.SSHAgentEnabled {
+		agentServer, agentSocketPath, err := startCommandAgent(ctx, agent.RootDirectory, writer, router, request)
+		if err != nil {
+			return protocol.GuestCommandResult{}, err
+		}
+		defer agentServer.Close()
+		environment["SSH_AUTH_SOCK"] = agentSocketPath
+	}
+	command.Env = mergedEnvironment(environment)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.WaitDelay = 5 * time.Second
 	command.Cancel = func() error {
@@ -147,7 +197,7 @@ func (agent Agent) runCommand(parent context.Context, writer *frameWriter, reque
 
 	startErr := command.Start()
 	if startErr != nil {
-		return writer.write(protocol.GuestCommandResult{
+		return protocol.GuestCommandResult{
 			Tag:             "GuestCommandResult",
 			ProtocolVersion: protocol.Version,
 			RequestID:       request.RequestID,
@@ -156,11 +206,11 @@ func (agent Agent) runCommand(parent context.Context, writer *frameWriter, reque
 			Signal:          "start-failed",
 			TimedOut:        false,
 			OutputTruncated: output.truncated,
-		})
+		}, nil
 	}
 	waitErr := command.Wait()
 	if output.err != nil {
-		return fmt.Errorf("stream Guest command output: %w", output.err)
+		return protocol.GuestCommandResult{}, fmt.Errorf("stream Guest command output: %w", output.err)
 	}
 
 	exitCode := 0
@@ -173,10 +223,10 @@ func (agent Agent) runCommand(parent context.Context, writer *frameWriter, reque
 				signal = status.Signal().String()
 			}
 		} else if !errors.Is(waitErr, context.DeadlineExceeded) && !errors.Is(waitErr, context.Canceled) {
-			return fmt.Errorf("wait for Guest command: %w", waitErr)
+			return protocol.GuestCommandResult{}, fmt.Errorf("wait for Guest command: %w", waitErr)
 		}
 	}
-	return writer.write(protocol.GuestCommandResult{
+	return protocol.GuestCommandResult{
 		Tag:             "GuestCommandResult",
 		ProtocolVersion: protocol.Version,
 		RequestID:       request.RequestID,
@@ -185,7 +235,7 @@ func (agent Agent) runCommand(parent context.Context, writer *frameWriter, reque
 		Signal:          signal,
 		TimedOut:        errors.Is(ctx.Err(), context.DeadlineExceeded),
 		OutputTruncated: output.truncated,
-	})
+	}, nil
 }
 
 type frameWriter struct {
@@ -204,8 +254,17 @@ func (writer *frameWriter) write(message any) error {
 	encoded = append(encoded, '\n')
 	writer.mutex.Lock()
 	defer writer.mutex.Unlock()
-	_, err = writer.writer.Write(encoded)
-	return err
+	for len(encoded) > 0 {
+		written, writeErr := writer.writer.Write(encoded)
+		if writeErr != nil {
+			return writeErr
+		}
+		if written <= 0 || written > len(encoded) {
+			return io.ErrShortWrite
+		}
+		encoded = encoded[written:]
+	}
+	return nil
 }
 
 type commandOutputWriter struct {

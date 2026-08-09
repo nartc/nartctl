@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	Version                  = 9
+	Version                  = 10
 	MaxEncodedMessageBytes   = 8 * 1024 * 1024
 	MaxRepositoryBundleBytes = 4 * 1024 * 1024
+	MaxSSHAgentPacketBytes   = 256 * 1024
 )
 
 var (
@@ -395,6 +396,7 @@ type GuestCommandRequest struct {
 	Environment      map[string]string `json:"environment"`
 	TimeoutSeconds   uint64            `json:"timeoutSeconds"`
 	MaxOutputBytes   uint64            `json:"maxOutputBytes"`
+	SSHAgentEnabled  bool              `json:"sshAgentEnabled"`
 }
 
 func (GuestCommandRequest) messageTag() string { return "GuestCommandRequest" }
@@ -450,6 +452,30 @@ type GuestRepositoryMaterializeResult struct {
 func (GuestRepositoryMaterializeResult) messageTag() string {
 	return "GuestRepositoryMaterializeResult"
 }
+
+type GuestSSHAgentRequest struct {
+	Tag              string   `json:"_tag"`
+	ProtocolVersion  int      `json:"protocolVersion"`
+	CommandRequestID RandomID `json:"commandRequestId"`
+	AgentRequestID   RandomID `json:"agentRequestId"`
+	SandboxID        RandomID `json:"sandboxId"`
+	DataBase64       string   `json:"dataBase64"`
+}
+
+func (GuestSSHAgentRequest) messageTag() string { return "GuestSshAgentRequest" }
+
+type GuestSSHAgentResponse struct {
+	Tag              string   `json:"_tag"`
+	ProtocolVersion  int      `json:"protocolVersion"`
+	CommandRequestID RandomID `json:"commandRequestId"`
+	AgentRequestID   RandomID `json:"agentRequestId"`
+	SandboxID        RandomID `json:"sandboxId"`
+	Status           string   `json:"status"`
+	DataBase64       string   `json:"dataBase64,omitempty"`
+	Detail           string   `json:"detail,omitempty"`
+}
+
+func (GuestSSHAgentResponse) messageTag() string { return "GuestSshAgentResponse" }
 
 type HostEvent struct {
 	Tag              string            `json:"_tag"`
@@ -586,7 +612,7 @@ func Decode(data []byte) (Message, error) {
 	case "GuestCommandRequest":
 		message, err = decodeExact[GuestCommandRequest](data)
 		if err == nil {
-			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "argv", "environment", "timeoutSeconds", "maxOutputBytes")
+			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "argv", "environment", "timeoutSeconds", "maxOutputBytes", "sshAgentEnabled")
 		}
 	case "GuestCommandOutput":
 		message, err = decodeExact[GuestCommandOutput](data)
@@ -607,6 +633,16 @@ func Decode(data []byte) (Message, error) {
 		message, err = decodeExact[GuestRepositoryMaterializeResult](data)
 		if err == nil {
 			err = requireJSONFields(data, "_tag", "protocolVersion", "requestId", "sandboxId", "status", "detail")
+		}
+	case "GuestSshAgentRequest":
+		message, err = decodeExact[GuestSSHAgentRequest](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "commandRequestId", "agentRequestId", "sandboxId", "dataBase64")
+		}
+	case "GuestSshAgentResponse":
+		message, err = decodeExact[GuestSSHAgentResponse](data)
+		if err == nil {
+			err = requireJSONFields(data, "_tag", "protocolVersion", "commandRequestId", "agentRequestId", "sandboxId", "status")
 		}
 	case "HostEvent":
 		message, err = decodeExact[HostEvent](data)
@@ -742,6 +778,25 @@ func validate(message Message) error {
 			}
 		default:
 			return fmt.Errorf("unsupported Guest repository materialization status %q", value.Status)
+		}
+	case GuestSSHAgentRequest:
+		decoded, err := base64.StdEncoding.DecodeString(value.DataBase64)
+		if err != nil || len(decoded) == 0 || len(decoded) > MaxSSHAgentPacketBytes {
+			return errors.New("Guest SSH-agent request is not bounded nonempty base64 data")
+		}
+	case GuestSSHAgentResponse:
+		switch value.Status {
+		case "succeeded":
+			decoded, err := base64.StdEncoding.DecodeString(value.DataBase64)
+			if err != nil || len(decoded) == 0 || len(decoded) > MaxSSHAgentPacketBytes || value.Detail != "" {
+				return errors.New("successful Guest SSH-agent response is invalid")
+			}
+		case "failed":
+			if value.DataBase64 != "" || value.Detail == "" || len(value.Detail) > 1024 {
+				return errors.New("failed Guest SSH-agent response is invalid")
+			}
+		default:
+			return fmt.Errorf("unsupported Guest SSH-agent response status %q", value.Status)
 		}
 	case ObservedSnapshot:
 		if err := validateHostRestartEvidence(value.BootID, value.RestartEvidence); err != nil {

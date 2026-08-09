@@ -14,10 +14,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nartc/nartctl/internal/protocol"
+	"github.com/nartc/nartctl/internal/sshagentrelay"
 )
 
 func testGuestHello() protocol.GuestHello {
@@ -214,6 +216,84 @@ func TestGuestHandshakeRunsCommandAndStreamsOrderedOutput(t *testing.T) {
 	}
 	if stdout.String() != "stdout-value" || stderr.String() != "stderr-value" {
 		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+type recordingSSHAgent struct {
+	mutex    sync.Mutex
+	requests [][]byte
+}
+
+func (agent *recordingSSHAgent) RoundTrip(_ context.Context, request []byte) ([]byte, error) {
+	agent.mutex.Lock()
+	agent.requests = append(agent.requests, append([]byte(nil), request...))
+	agent.mutex.Unlock()
+	if !bytes.Equal(request, []byte{11}) {
+		return nil, fmt.Errorf("unexpected SSH-agent request %x", request)
+	}
+	return []byte{12, 0, 0, 0, 0}, nil
+}
+
+func TestGuestCommandRelaysSSHAgentPacketWithinCommandLifetime(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "ga-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	forwarder := &recordingSSHAgent{}
+	client, cleanup := connectedAgentWith(t, Agent{Hello: testGuestHello(), RootDirectory: root})
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := client.Handshake(ctx, testGuestHello().SandboxID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.RunCommand(ctx, Command{
+		Argv: []string{os.Args[0], "-test.run=^TestGuestSSHAgentHelper$"},
+		Environment: map[string]string{
+			"NARTCTL_GUEST_SSH_AGENT_HELPER": "1",
+		},
+		Timeout:        5 * time.Second,
+		MaxOutputBytes: 4096,
+		SSHAgent:       forwarder,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ExitCode != 0 || result.TimedOut || result.OutputTruncated {
+		t.Fatalf("relay helper result = %#v", result)
+	}
+	forwarder.mutex.Lock()
+	requests := append([][]byte(nil), forwarder.requests...)
+	forwarder.mutex.Unlock()
+	if len(requests) != 1 || !bytes.Equal(requests[0], []byte{11}) {
+		t.Fatalf("forwarded SSH-agent requests = %x", requests)
+	}
+	socketPath := filepath.Join(root, "run", "nartctl", "ssh-agent.sock")
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("command-scoped SSH-agent socket was retained: %v", err)
+	}
+}
+
+func TestGuestSSHAgentHelper(t *testing.T) {
+	if os.Getenv("NARTCTL_GUEST_SSH_AGENT_HELPER") != "1" {
+		return
+	}
+	socketPath := os.Getenv("SSH_AUTH_SOCK")
+	connection, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := sshagentrelay.WritePacket(connection, []byte{11}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := sshagentrelay.ReadPacket(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(response, []byte{12, 0, 0, 0, 0}) {
+		t.Fatalf("SSH-agent response = %x", response)
 	}
 }
 

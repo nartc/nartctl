@@ -869,8 +869,21 @@ files. Its durable
 commit object, and origin must still agree, but modified files and newer local
 commits are preserved. Host persists the same evidence in `accepted-work.json`
 before executing the workload. The initial contract is intentionally
-networkless and requires a Git-capable base image; subject-scoped Host SSH-agent
-relay remains a separate follow-on.
+networkless and requires a Git-capable base image.
+
+Protocol version 10 adds the first subject-scoped Host SSH-agent relay to the
+production WorkOrder command path. When the selected Host uses `gitSsh.mode:
+agent`, the Host binds a relay implementation to the accepted Sandbox's current
+attempt, execution epoch, and fencing token. The Guest creates
+`/run/nartctl/ssh-agent.sock` only for that command, force-sets
+`SSH_AUTH_SOCK`, and removes the socket when the command or transport ends.
+Agent request and response packets travel as correlated, strict Guest protocol
+messages over the existing authenticated vsock session; each decoded packet is
+nonempty and capped at 256 KiB. The Host forwards the packet to its already
+filtered stable agent socket. The raw owner socket, the filtered Host socket,
+and private-key bytes never enter the VM. This step proves bounded signer
+access; GitHub fetch/push still depends on the separately qualified Guest
+network path and pinned `known_hosts` data.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are

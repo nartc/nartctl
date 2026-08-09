@@ -30,7 +30,7 @@ import {
 } from "@nartctl/domain";
 import { Schema } from "effect";
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 export const ProtocolVersion = Schema.Literal(PROTOCOL_VERSION);
 
 export class ControllerHello extends Schema.TaggedClass<ControllerHello>()("ControllerHello", {
@@ -647,6 +647,7 @@ export class GuestCommandRequest extends Schema.TaggedClass<GuestCommandRequest>
 		environment: Schema.Record(GuestEnvironmentName, GuestEnvironmentValue),
 		timeoutSeconds: GuestCommandTimeoutSeconds,
 		maxOutputBytes: GuestCommandMaxOutputBytes,
+		sshAgentEnabled: Schema.Boolean,
 	},
 ) {}
 
@@ -704,6 +705,61 @@ const GuestRepositoryMaterializeResultEvidence = GuestRepositoryMaterializeResul
 			(result.status === "succeeded" && result.repository !== undefined) ||
 			(result.status === "failed" && result.repository === undefined),
 		{ expected: "consistent Guest repository materialization evidence" },
+	),
+);
+
+const SSHAgentBase64Bytes = NonEmptyString.pipe(
+	Schema.check(Schema.isMaxLength(349_528)),
+	Schema.check(
+		Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, {
+			expected: "bounded nonempty RFC 4648 base64 SSH-agent bytes",
+		}),
+	),
+	Schema.check(
+		Schema.makeFilter(
+			(value) => {
+				const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+				return (value.length / 4) * 3 - padding <= 256 * 1024;
+			},
+			{ expected: "at most 256 KiB of decoded SSH-agent bytes" },
+		),
+	),
+);
+
+export class GuestSshAgentRequest extends Schema.TaggedClass<GuestSshAgentRequest>()(
+	"GuestSshAgentRequest",
+	{
+		protocolVersion: ProtocolVersion,
+		commandRequestId: GuestRequestId,
+		agentRequestId: GuestRequestId,
+		sandboxId: SandboxId,
+		dataBase64: SSHAgentBase64Bytes,
+	},
+) {}
+
+export class GuestSshAgentResponse extends Schema.TaggedClass<GuestSshAgentResponse>()(
+	"GuestSshAgentResponse",
+	{
+		protocolVersion: ProtocolVersion,
+		commandRequestId: GuestRequestId,
+		agentRequestId: GuestRequestId,
+		sandboxId: SandboxId,
+		status: Schema.Literals(["succeeded", "failed"]),
+		dataBase64: Schema.optionalKey(SSHAgentBase64Bytes),
+		detail: Schema.optionalKey(NonEmptyString.pipe(Schema.check(Schema.isMaxLength(1024)))),
+	},
+) {}
+
+const GuestSshAgentResponseEvidence = GuestSshAgentResponse.check(
+	Schema.makeFilter(
+		(response) =>
+			(response.status === "succeeded" &&
+				response.dataBase64 !== undefined &&
+				response.detail === undefined) ||
+			(response.status === "failed" &&
+				response.dataBase64 === undefined &&
+				response.detail !== undefined),
+		{ expected: "consistent Guest SSH-agent response evidence" },
 	),
 );
 
@@ -778,6 +834,8 @@ export const ProtocolMessage = Schema.Union([
 	GuestCommandResult,
 	GuestRepositoryMaterializeRequest,
 	GuestRepositoryMaterializeResultEvidence,
+	GuestSshAgentRequest,
+	GuestSshAgentResponseEvidence,
 	HostEvent,
 	InputIntent,
 	DialRequest,

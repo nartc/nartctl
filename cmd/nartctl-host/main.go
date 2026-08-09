@@ -25,6 +25,7 @@ import (
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/runner/firecracker"
 	"github.com/nartc/nartctl/internal/sandboxexercise"
+	"github.com/nartc/nartctl/internal/sshagentrelay"
 	"github.com/nartc/nartctl/internal/workexecution"
 	"github.com/nartc/nartctl/internal/workrecovery"
 )
@@ -225,6 +226,9 @@ func runServe(arguments []string) error {
 		Capacity: ledger, Images: workexecution.InstalledBaseImageResolver{DataDirectory: config.Storage.DataDir},
 		Disks: runner.FileImageDiskBackend{}, Runtime: nativeRuntime, Guests: guestFactory,
 		GuestSessions: guestSessions, Store: acceptanceStore,
+	}
+	if config.GitSSH.Mode == "agent" {
+		workExecutionService.SSHAgent = sshagentrelay.Client{SocketPath: config.GitSSH.AgentSocket}
 	}
 	sessionRunner := hostsession.Runner{
 		Client: hostsession.Client{

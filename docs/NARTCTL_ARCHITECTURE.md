@@ -2896,8 +2896,16 @@ materialization evidence in `accepted-work.json` before advancing to the
 workload. Exact replay verifies the marker, commit object, and origin but does
 not reset later writable checkout changes. The Guest removes its transient
 bundle after publication. This slice is deliberately networkless: the selected
-base image must already contain Git, and Host SSH-agent relay, fetch/push,
-Template Init/readiness, protected inputs, and Pi remain later capabilities.
+base image must already contain Git. Protocol version 10 then adds bounded Host
+SSH-agent protocol access to the production WorkOrder command path without
+mounting either the raw owner socket or the filtered Host socket into the VM.
+For the current running attempt and execution epoch, the Guest creates
+`/run/nartctl/ssh-agent.sock`, correlates each nonempty packet (at most 256 KiB)
+over the authenticated Guest channel, and removes the socket when the command
+ends. The Host forwards only to its configured filtered identity. This proves
+subject-scoped signer transport; GitHub fetch/push still requires the separately
+qualified Guest network policy and pinned `known_hosts`. Template
+Init/readiness, protected inputs, and Pi remain later capabilities.
 
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
@@ -3021,9 +3029,11 @@ Each phase ends with a real operator path and a recovery test.
 - Build prepared images through disposable builder VMs.
 - Add immutable platform variants and strict compatibility keys; prove a changed
   Guest/platform revision deliberately creates a new prepared image.
-- Implement Host-configured SSH-agent private Git access, proxy-header registry
-  credentials, pinned base-image/`known_hosts` verification, Host identity
-  readiness, scrub/canary checks, and atomic image manifest publication.
+- Extend the protocol-10 command-scoped Host SSH-agent relay through Prepare and
+  the qualified Guest network path for private Git fetch/push. Add proxy-header
+  registry credentials, pinned base-image/`known_hosts` verification, Host
+  identity readiness, scrub/canary checks, and atomic image manifest
+  publication.
 - Implement Init marker, Workload, readiness, and Host filesystem layout.
 - Consume the already-proven bounded WorkOrder repository materialization
   contract rather than redefining source transport during Prepare.

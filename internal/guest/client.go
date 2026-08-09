@@ -26,6 +26,11 @@ type Command struct {
 	Environment      map[string]string
 	Timeout          time.Duration
 	MaxOutputBytes   uint64
+	SSHAgent         SSHAgentRoundTripper
+}
+
+type SSHAgentRoundTripper interface {
+	RoundTrip(context.Context, []byte) ([]byte, error)
 }
 
 type CommandResult struct {
@@ -109,6 +114,7 @@ func (client *Client) RunCommand(ctx context.Context, command Command, onOutput 
 		Environment:      command.Environment,
 		TimeoutSeconds:   uint64(command.Timeout / time.Second),
 		MaxOutputBytes:   command.MaxOutputBytes,
+		SSHAgentEnabled:  command.SSHAgent != nil,
 	}
 	encoded, err := jsonForValidation(request)
 	if err != nil {
@@ -165,6 +171,38 @@ func (client *Client) RunCommand(ctx context.Context, command Command, onOutput 
 				TimedOut:        frame.TimedOut,
 				OutputTruncated: frame.OutputTruncated,
 			}, nil
+		case protocol.GuestSSHAgentRequest:
+			if frame.CommandRequestID != requestID || frame.SandboxID != client.hello.SandboxID {
+				return CommandResult{}, errors.New("Guest SSH-agent request subject does not match command")
+			}
+			response := protocol.GuestSSHAgentResponse{
+				Tag: "GuestSshAgentResponse", ProtocolVersion: protocol.Version,
+				CommandRequestID: requestID, AgentRequestID: frame.AgentRequestID, SandboxID: client.hello.SandboxID,
+			}
+			decoded, decodeErr := base64.StdEncoding.DecodeString(frame.DataBase64)
+			if decodeErr != nil {
+				return CommandResult{}, fmt.Errorf("decode Guest SSH-agent request: %w", decodeErr)
+			}
+			if command.SSHAgent == nil {
+				response.Status = "failed"
+				response.Detail = "Host SSH identity is unavailable for this command"
+			} else if forwarded, forwardErr := command.SSHAgent.RoundTrip(ctx, decoded); forwardErr != nil {
+				response.Status = "failed"
+				response.Detail = "Host SSH identity is unavailable for this command"
+			} else {
+				response.Status = "succeeded"
+				response.DataBase64 = base64.StdEncoding.EncodeToString(forwarded)
+			}
+			encodedResponse, encodeErr := jsonForValidation(response)
+			if encodeErr != nil {
+				return CommandResult{}, encodeErr
+			}
+			if _, decodeErr := protocol.Decode(encodedResponse); decodeErr != nil {
+				return CommandResult{}, fmt.Errorf("validate Guest SSH-agent response: %w", decodeErr)
+			}
+			if err := client.writer.write(response); err != nil {
+				return CommandResult{}, fmt.Errorf("write Guest SSH-agent response: %w", err)
+			}
 		default:
 			return CommandResult{}, fmt.Errorf("unexpected Guest command frame %T", message)
 		}

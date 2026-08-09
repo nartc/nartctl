@@ -57,6 +57,12 @@ func (sparseWorkDisk) Clone(_ context.Context, sourcePath, destinationPath strin
 	return file.Close()
 }
 
+type echoSSHAgent struct{}
+
+func (echoSSHAgent) RoundTrip(_ context.Context, request []byte) ([]byte, error) {
+	return append([]byte(nil), request...), nil
+}
+
 type acceptanceCheckingRuntime struct {
 	dataDirectory string
 	creates       int
@@ -248,6 +254,40 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 	}
 }
 
+func TestSSHAgentRelayRequiresCurrentRunningAttemptAndEpoch(t *testing.T) {
+	_, desired := workDesiredFixture("/workspace")
+	state := workrecovery.AcceptedState{
+		SchemaVersion: workrecovery.AcceptanceSchemaVersion,
+		WorkOrder:     desired.AcceptedWorkOrders[0],
+		AgentRun:      desired.AgentRuns[0],
+		Attempt:       desired.PlacementAttempts[0],
+		Sandbox:       desired.Sandboxes[0],
+		Epochs:        desired.ExecutionEpochs,
+	}
+	state.Attempt.State = "running"
+	state.Epochs[0].State = "running"
+	service := Service{SSHAgent: echoSSHAgent{}}
+	relay, err := service.sshAgentForState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := relay.RoundTrip(context.Background(), []byte{11})
+	if err != nil || !reflect.DeepEqual(response, []byte{11}) {
+		t.Fatalf("subject-scoped relay response=%x err=%v", response, err)
+	}
+
+	state.Epochs[0].State = "succeeded"
+	if _, err := service.sshAgentForState(state); err == nil {
+		t.Fatal("terminal execution epoch received an SSH-agent relay")
+	}
+	state.Epochs[0].State = "running"
+	otherAttempt := protocol.RandomID("abababab-abab-4bab-8bab-abababababab")
+	state.Sandbox.CurrentAttemptID = &otherAttempt
+	if _, err := service.sshAgentForState(state); err == nil {
+		t.Fatal("mismatched current attempt received an SSH-agent relay")
+	}
+}
+
 func runWorkGit(t *testing.T, directory string, arguments ...string) string {
 	t.Helper()
 	command := exec.Command("git", append([]string{"-C", directory}, arguments...)...)
@@ -313,3 +353,4 @@ var _ runner.ImageDiskBackend = sparseWorkDisk{}
 var _ runner.PlatformRuntime = (*acceptanceCheckingRuntime)(nil)
 var _ BaseImageResolver = (*fixedImageResolver)(nil)
 var _ workrecovery.GuestListenerFactory = (*workGuestListenerFactory)(nil)
+var _ guest.SSHAgentRoundTripper = echoSSHAgent{}
