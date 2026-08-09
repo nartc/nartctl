@@ -1677,9 +1677,9 @@ Git. This proof is still networkless and does not require Tower's 1Password
 agent to be unlocked.
 
 The current matched fixture is
-`deploy/environments/buildpack-deps-trixie-scm-v0.12.3.json`. It advances the
-same Environment to revision 3 and names the protocol-9 Guest from the installed
-`v0.12.3` release. It pins Docker's official Linux AMD64
+`deploy/environments/buildpack-deps-trixie-scm-v0.12.4.json`. It advances the
+same Environment to revision 4 and names the protocol-9 Guest from the installed
+`v0.12.4` release. It pins Docker's official Linux AMD64
 `buildpack-deps:trixie-scm` manifest to
 `sha256:8f6dd7e896309988842cae236958aa8b132a68a8277a1fcb250a3644d54947c5`;
 the mutable tag is documentation only and is never sent to the Host.
@@ -1695,14 +1695,25 @@ build ID or reuse its older Guest revision. Release `v0.12.3`, commit
 stabilization window before the Host publishes readiness or accepts reconciled
 work.
 
+Revision 3 then produced uncached base-image build
+`55b66361-4cc2-44ea-b1ae-4f7cec1078e1`, base-image ID
+`f7a05881022ac5308bd4197b38f2426c254e6e13bfb93ae0252e579e4e8ffb24`, and
+disk digest
+`sha256:210cd1f97b690859df598a50f3220eaae37be93a7350a712db06c9e83a094869`.
+WorkOrder `43aaf162-5b8f-4e25-bd19-a22e57229df7` proved the bundle transport and
+VM boot, then failed before checkout because the kernel-launched Guest PID 1 had
+no inherited `PATH` and tried to resolve a bare `git` executable name. Release
+`v0.12.4` uses the image-contract path `/usr/bin/git`; its regression test runs
+the exact command with no `PATH` entry.
+
 Register the matched revision and request a fresh build:
 
 ```sh
 nartctl environment register \
-  /Users/nartc/code/github/nartc/nartctl/deploy/environments/buildpack-deps-trixie-scm-v0.12.3.json
+  /Users/nartc/code/github/nartc/nartctl/deploy/environments/buildpack-deps-trixie-scm-v0.12.4.json
 
 nartctl image build \
-  --environment-revision-id 9ab0a33c-8967-4399-9c80-29a2070c9027 \
+  --environment-revision-id 306451b1-c0a9-4e02-846e-412a630b272d \
   --host tower \
   --disk-gib 4 \
   --vcpus 2 \

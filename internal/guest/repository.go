@@ -20,6 +20,7 @@ import (
 const (
 	repositoryMarkerSchemaVersion = 1
 	repositoryToolOutputBytes     = 64 * 1024
+	repositoryGitPath             = "/usr/bin/git"
 )
 
 type repositoryMarker struct {
@@ -162,13 +163,7 @@ func runGit(ctx context.Context, arguments ...string) error {
 }
 
 func gitOutput(ctx context.Context, arguments ...string) (string, error) {
-	command := exec.CommandContext(ctx, "git", arguments...)
-	command.Env = append(os.Environ(),
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"LC_ALL=C",
-	)
+	command := repositoryGitCommand(ctx, arguments...)
 	output := &boundedToolOutput{remaining: repositoryToolOutputBytes}
 	command.Stdout = output
 	command.Stderr = output
@@ -183,6 +178,17 @@ func gitOutput(ctx context.Context, arguments ...string) (string, error) {
 		return "", fmt.Errorf("run git %q: %s", arguments, detail)
 	}
 	return output.buffer.String(), nil
+}
+
+func repositoryGitCommand(ctx context.Context, arguments ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, repositoryGitPath, arguments...)
+	command.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	)
+	return command
 }
 
 func readRepositoryMarker(path string) (repositoryMarker, error) {

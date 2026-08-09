@@ -845,12 +845,15 @@ and CLI responses project only its digest, size, exact commit, remote, and
 `/workspace` destination. Protocol envelopes are bounded at 8 MiB, while
 workload output remains capped at 512 KiB.
 
-The Guest uses installed Git with system and global configuration disabled and
-terminal prompting off. It writes the bundle only under its private runtime
-directory, initializes a private bare verifier, runs `git bundle verify`, clones
-without checkout into a private sibling, verifies the exact commit object,
-force-checks out that commit, restores the SSH origin, atomically publishes the
-workspace, and removes transient bundle/verifier files. Its durable
+The Guest uses installed Git at the image-contract path `/usr/bin/git`, with
+system and global configuration disabled and terminal prompting off. The
+explicit path is required because the kernel launches `nartctl-guest` directly
+as PID 1 without an inherited shell `PATH`. It writes the bundle only under its
+private runtime directory, initializes a private bare verifier, runs
+`git bundle verify`, clones without checkout into a private sibling, verifies
+the exact commit object, force-checks out that commit, restores the SSH origin,
+atomically publishes the workspace, and removes transient bundle/verifier
+files. Its durable
 `.nartctl/repository.json` contains no bundle bytes. On replay, the marker,
 commit object, and origin must still agree, but modified files and newer local
 commits are preserved. Host persists the same evidence in `accepted-work.json`

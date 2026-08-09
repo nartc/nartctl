@@ -58,7 +58,7 @@ func connectedAgentWith(t *testing.T, agent Agent) (*Client, func()) {
 
 func TestGuestMaterializesExactRepositoryBundleAndReplaysWithoutReset(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("git"); err != nil {
+	if _, err := os.Stat(repositoryGitPath); err != nil {
 		t.Skip("git is unavailable")
 	}
 	root := t.TempDir()
@@ -134,9 +134,30 @@ func TestGuestMaterializesExactRepositoryBundleAndReplaysWithoutReset(t *testing
 	}
 }
 
+func TestRepositoryGitCommandDoesNotRequirePath(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat(repositoryGitPath); err != nil {
+		t.Skip("git is unavailable")
+	}
+	command := repositoryGitCommand(context.Background(), "--version")
+	command.Env = []string{
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	}
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixed-path Git command failed without PATH: %v\n%s", err, output)
+	}
+	if command.Path != repositoryGitPath {
+		t.Fatalf("Git command path = %q, want %q", command.Path, repositoryGitPath)
+	}
+}
+
 func runTestGit(t *testing.T, directory string, arguments ...string) string {
 	t.Helper()
-	command := exec.Command("git", append([]string{"-C", directory}, arguments...)...)
+	command := exec.Command(repositoryGitPath, append([]string{"-C", directory}, arguments...)...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C")
 	output, err := command.CombinedOutput()
 	if err != nil {
