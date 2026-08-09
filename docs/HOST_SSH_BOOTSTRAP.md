@@ -1770,6 +1770,35 @@ materialization observation, the retained checkout must contain the private
 `.nartctl/repository.json` marker, and replay must not create a second VM,
 materialize again, or reset writable changes.
 
+#### Observed v0.12.4 exact repository proof
+
+The production proof completed on 2026-08-09 with release `v0.12.4`, commit
+`33261dce1a5398932dffc9c55e13d595f18eb90f`, and protocol 9:
+
+- Environment revision 4 `306451b1-c0a9-4e02-846e-412a630b272d` produced
+  uncached build `aa00850e-642e-48cc-b168-c8afadf4c3ed`, base-image ID
+  `ab2c516699ca123ea415034777449c9bc4978b6aaff217031cff14e6b17f6585`,
+  and disk digest
+  `sha256:bb4d2d49a42ce368f3a280d55c2d514f6d653b05f479d7031ef99ad23c696fb9`.
+- WorkOrder `2791719f-4abc-447d-8359-8d581040655f` placed Sandbox
+  `8a6bba35-bfa1-40f4-999f-a03f57ba35c4` on Tower. Guest boot
+  `6fbced94-81f1-42ee-afa4-9306db3bb129` verified and materialized the
+  745957-byte bundle with SHA-256
+  `c94b247ed87d18336857a49b5cb9a9ede4a8bda43ecac9fed9a66b439918413b`.
+- The bounded command returned the exact base commit followed by
+  `git@github.com:nartc/nartctl.git`, exited zero, did not time out, and did not
+  truncate output.
+- Tower's private `accepted-work.json` and `work-order-result.json` were regular
+  mode `0600` files owned by `nartctl:nartctl` with the expected SELinux label.
+  Both carried the same repository observation exposed by the Controller.
+- Before Controller restart, the result had SHA-256
+  `2ad75071d081a2ed3641079d5e592680054cd2c6b6f2475e47f0b834d8814093`,
+  mtime epoch `1786285686`, size `996524`, and Firecracker PID `809423`.
+- After Controller incarnation `5dd4fe10-4a51-49e9-98af-a7f1c9ca8161`
+  connected, the WorkOrder replayed as succeeded with the same Guest boot ID,
+  repository evidence, command result, result hash, mtime, size, and Firecracker
+  PID. No second materialization, workload execution, or VM occurred.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.
