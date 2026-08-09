@@ -762,6 +762,25 @@ accessible responsive primitives, CSS variables, and a modern compact visual
 system. The exact styling library is an implementation choice, not an
 architectural dependency.
 
+The dashboard is also the owner-facing web console for normal post-install
+operations. It must expose the same Controller-owned workflows proven first
+through `nartctl`: create or import immutable Environment revisions, request
+base-image builds with reviewed resource limits, submit WorkOrders, inspect
+Hosts and retained Sandboxes, and invoke the same constrained recovery actions.
+It does not shell out to the CLI, Docker, SSH, systemd, or release installers;
+machine bootstrap and immutable release installation remain explicit operator
+terminal workflows.
+
+Every long-running web action returns a durable Controller identity immediately
+and links to one progress view. Image builds, WorkOrders, placement attempts,
+Sandbox lifecycle, and recovery show queued, active, blocked, terminal, and
+retry states with timestamps, Host, requested/admitted resources, immutable
+input identity, current detail, and bounded logs or findings when available.
+Progress comes from persisted Controller observations and sequenced events, not
+browser-local timers or invented percentages. Refresh, reconnect, Controller
+restart, and switching between M5 and iPhone resume from the durable snapshot;
+event gaps trigger a fresh snapshot before more live updates are applied.
+
 Controller and dashboard deployment are separable:
 
 Chau wants the option to move or serve the static dashboard independently of
@@ -3040,6 +3059,15 @@ Each phase ends with a real operator path and a recovery test.
 
 ### Phase 6 — Solid dashboard and private access
 
+- Implement an owner Operations flow over the existing Controller APIs:
+  Environment revision creation/import, exact base-image build requests,
+  WorkOrder submission, Host/Sandbox inspection, and constrained recovery
+  actions. Preserve every CLI safety boundary and immutable identity.
+- Add durable progress and history views for image builds, WorkOrders,
+  placement attempts, Sandbox lifecycle, and recovery. Combine decoded
+  snapshots with sequenced live events; survive refresh/reconnect/Controller
+  restart, represent blocked and failed states honestly, and never fabricate a
+  percentage when the backend reports only stages.
 - Implement Manual and Assisted Start work with deterministic eligibility,
   schema-validated recommendations, and owner confirmation.
 - Add Environment, Template, Host, Work detail, and Recovery views, including

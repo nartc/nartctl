@@ -355,6 +355,16 @@ separate application and security boundary. A public static host is outside the
 baseline because adding it to the allowlist delegates dashboard authority to the
 code it serves, not because the Controller depends on same-site cookies.
 
+Owner operations use the shared Controller client for Environment revisions,
+image builds, WorkOrders, Hosts, Sandboxes, and recovery; dashboard code never
+spawns the CLI or receives Docker, SSH, systemd, or installer access. A mutation
+stores and returns its durable Controller object before the UI navigates to that
+object's detail route. TanStack Query loads the authoritative snapshot, while
+the typed EventSource service applies sequenced progress updates or targeted
+invalidations. Reconnect or an event gap refetches the snapshot. Progress UI
+renders backend stages, timestamps, detail, and bounded output and does not
+derive fictitious percentages from elapsed time.
+
 TanStack is the default for a dashboard concern when TanStack provides a
 maintained first-party Solid adapter. This is a preference for the TanStack
 implementation of a concern nartctl actually has, not permission to install
