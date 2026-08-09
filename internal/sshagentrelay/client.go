@@ -15,7 +15,7 @@ import (
 
 const (
 	MaxPacketBytes = 256 * 1024
-	defaultTimeout = 15 * time.Second
+	defaultTimeout = 2 * time.Minute
 )
 
 type Client struct {
@@ -30,28 +30,30 @@ func (client Client) RoundTrip(ctx context.Context, request []byte) ([]byte, err
 	if len(request) == 0 || len(request) > MaxPacketBytes {
 		return nil, fmt.Errorf("SSH-agent request must contain between 1 and %d bytes", MaxPacketBytes)
 	}
-	timeout := client.Timeout
-	if timeout == 0 {
-		timeout = defaultTimeout
+	if client.Timeout < 0 {
+		return nil, errors.New("SSH-agent relay timeout must not be negative")
 	}
-	if timeout <= 0 {
-		return nil, errors.New("SSH-agent relay timeout must be positive")
+	requestContext := ctx
+	cancel := func() {}
+	if client.Timeout > 0 {
+		requestContext, cancel = context.WithTimeout(ctx, client.Timeout)
+	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		requestContext, cancel = context.WithTimeout(ctx, defaultTimeout)
 	}
-	dialContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	connection, err := (&net.Dialer{}).DialContext(dialContext, "unix", client.SocketPath)
+	connection, err := (&net.Dialer{}).DialContext(requestContext, "unix", client.SocketPath)
 	if err != nil {
 		return nil, fmt.Errorf("connect filtered Host SSH agent: %w", err)
 	}
 	defer connection.Close()
-	deadline := time.Now().Add(timeout)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		deadline = contextDeadline
+	deadline, hasDeadline := requestContext.Deadline()
+	if !hasDeadline {
+		return nil, errors.New("SSH-agent relay request has no deadline")
 	}
 	if err := connection.SetDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("set filtered Host SSH-agent deadline: %w", err)
 	}
-	stopCancellation := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	stopCancellation := context.AfterFunc(requestContext, func() { _ = connection.Close() })
 	defer stopCancellation()
 	if err := WritePacket(connection, request); err != nil {
 		return nil, fmt.Errorf("write filtered Host SSH-agent request: %w", err)

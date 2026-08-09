@@ -1541,6 +1541,9 @@ relay exposes only the selected Host identity, is bound to the current Sandbox
 and execution epoch or Prepare attempt, terminates when its subject ends, and is
 recreated from Host-local configuration on a valid recovery boot. Nartctl does
 not copy the key into a WorkOrder or forward the owner's live M5 agent.
+An agent request inherits the bounded subject command deadline; callers without
+a deadline receive a two-minute transport fallback so an interactive approval
+cannot hold the Host indefinitely.
 
 The agent protocol prevents the Guest from reading private-key bytes, but it
 does not make the key safe from misuse: the Guest can request signatures and

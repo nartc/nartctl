@@ -883,7 +883,11 @@ nonempty and capped at 256 KiB. The Host forwards the packet to its already
 filtered stable agent socket. The raw owner socket, the filtered Host socket,
 and private-key bytes never enter the VM. This step proves bounded signer
 access; GitHub fetch/push still depends on the separately qualified Guest
-network path and pinned `known_hosts` data.
+network path and pinned `known_hosts` data. Relay requests respect the bounded
+WorkOrder command context instead of imposing a shorter transport deadline. A
+two-minute fallback applies only to callers that provide no deadline, allowing
+time for interactive 1Password approval without creating an unbounded signer
+request.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are

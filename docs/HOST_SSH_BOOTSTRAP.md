@@ -1939,6 +1939,44 @@ This proves the physical Host boundary only. The raw desktop socket is not a
 Guest transport, and no Sandbox receives it directly. The next boundary is the
 subject-scoped Host-to-Guest relay described in the architecture document.
 
+### Observed v0.13.0 subject-scoped Guest signer proof
+
+The production proof completed on 2026-08-09 with release `v0.13.0`, commit
+`94de7d72b8bfb5635b95160dc4070259c42eab82`, and protocol 10:
+
+- Environment revision 5 `7007479c-7fd6-4d46-b8ab-cc95f75d4c31` produced
+  uncached build `dfd6069f-4ea0-468f-91cf-39e64ac679d7`, base-image ID
+  `c34802fe1448340fd015257f02842efb376256ca5c06f1cb5cb2f43cf242e290`,
+  and disk digest
+  `sha256:70269f2b731353569a5d159071c5472501f680ea3539aee8b909b0f4b57bca86`.
+- WorkOrder `689cf4cc-4886-4bdc-aa92-f50ec4e1318d` placed Sandbox
+  `10726335-14b0-41ea-bfab-b2813e59f905` on Tower and materialized the exact
+  771187-byte repository bundle at the release commit.
+- Guest boot `4362e9f4-1c19-44b2-a25b-00849810e47e` saw only
+  `/run/nartctl/ssh-agent.sock`, listed exactly the pinned `tower-github`
+  identity, and confirmed fingerprint
+  `SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`.
+- The Guest asked that identity to sign a namespaced proof payload. The private
+  key remained in 1Password on Tower. The Guest then verified the ED25519
+  signature locally and returned `relay-proof=verified` with exit zero and no
+  timeout or output truncation.
+
+The first attempt exposed a transport usability defect rather than an identity
+or isolation failure. Public-key listing crossed both relays, but the Host's
+fixed 15-second relay timeout expired while the owner approval was pending and
+OpenSSH reported the protocol-level failure as `agent refused operation`.
+Direct signing through both the raw 1Password socket and the filtered bridge
+succeeded. A warm retry then completed through the VM. The relay now inherits
+the WorkOrder command deadline and uses a two-minute fallback only when its
+caller has no deadline.
+
+1Password authorization is not per WorkOrder. Under its default per-key,
+per-application policy, the stable bridge process can reuse an approved key
+until 1Password locks or quits, the configured authorization duration expires,
+or the bridge session ends. Credentialless work never asks the signer. A
+suppressed background approval may appear as `SSH request waiting` in Tower's
+1Password system-tray menu.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.
