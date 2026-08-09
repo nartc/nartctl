@@ -1719,7 +1719,7 @@ repository_base_commit="$(git rev-parse HEAD)"
 
 git bundle create \
   "$repository_work_order_dir/repository.bundle" \
-  "$repository_base_commit"
+  HEAD
 
 git bundle verify "$repository_work_order_dir/repository.bundle"
 
