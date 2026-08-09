@@ -2,13 +2,58 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nartc/nartctl/internal/host"
 )
+
+func TestInspectStartupReadinessRetriesUntilRequiredDependenciesRecover(t *testing.T) {
+	t.Parallel()
+
+	attempts := 0
+	inventory, reportedAttempts := inspectStartupReadiness(
+		context.Background(),
+		time.Millisecond,
+		func(context.Context) host.Inventory {
+			attempts++
+			return host.Inventory{Ready: attempts == 3}
+		},
+	)
+
+	if !inventory.Ready {
+		t.Fatal("expected startup readiness to recover")
+	}
+	if attempts != 3 || reportedAttempts != attempts {
+		t.Fatalf("unexpected inspection attempts: inspected=%d reported=%d", attempts, reportedAttempts)
+	}
+}
+
+func TestInspectStartupReadinessReturnsLastInventoryAtDeadline(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	expected := host.Inventory{Name: "tower", Ready: false}
+	inventory, attempts := inspectStartupReadiness(
+		ctx,
+		time.Hour,
+		func(context.Context) host.Inventory {
+			cancel()
+			return expected
+		},
+	)
+
+	if inventory != expected {
+		t.Fatalf("unexpected inventory: %+v", inventory)
+	}
+	if attempts != 1 {
+		t.Fatalf("unexpected inspection attempts: %d", attempts)
+	}
+}
 
 func TestLogStartupReadinessCheckWarnsWithBoundedDetail(t *testing.T) {
 	var output bytes.Buffer

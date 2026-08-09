@@ -34,7 +34,11 @@ var (
 	buildTime = "unknown"
 )
 
-const maxReadinessLogDetailBytes = 4 * 1024
+const (
+	maxReadinessLogDetailBytes = 4 * 1024
+	startupReadinessDeadline   = 30 * time.Second
+	startupReadinessRetryDelay = time.Second
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -98,9 +102,24 @@ func runServe(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	inventory := host.NewInspector().Inspect(inspectionCtx, config, currentBuild())
+	inspectionCtx, inspectionCancel := context.WithTimeout(context.Background(), startupReadinessDeadline)
+	inventory, inspectionAttempts := inspectStartupReadiness(
+		inspectionCtx,
+		startupReadinessRetryDelay,
+		func(ctx context.Context) host.Inventory {
+			return host.NewInspector().Inspect(ctx, config, currentBuild())
+		},
+	)
 	inspectionCancel()
+	if inspectionAttempts > 1 {
+		slog.Info(
+			"Host startup readiness stabilized",
+			"ready",
+			inventory.Ready,
+			"attempts",
+			inspectionAttempts,
+		)
+	}
 	logStartupReadiness(slog.Default(), inventory)
 	bootID, err := host.LoadBootID(host.DefaultBootIDPath)
 	if err != nil {
@@ -220,6 +239,29 @@ func runServe(arguments []string) error {
 		return fmt.Errorf("mark Host lifecycle clean: %w", err)
 	}
 	return nil
+}
+
+func inspectStartupReadiness(
+	ctx context.Context,
+	retryDelay time.Duration,
+	inspect func(context.Context) host.Inventory,
+) (host.Inventory, int) {
+	inventory := inspect(ctx)
+	attempts := 1
+	for !inventory.Ready && ctx.Err() == nil {
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return inventory, attempts
+		case <-timer.C:
+		}
+		inventory = inspect(ctx)
+		attempts++
+	}
+	return inventory, attempts
 }
 
 func logStartupReadiness(logger *slog.Logger, inventory host.Inventory) {

@@ -508,6 +508,16 @@ owner-unlock state remains informational. This preserves the exact failed check
 in the system journal even when a transactional upgrade removes its candidate
 release and restores the prior Host.
 
+Required services managed outside the Host process may become ready slightly
+after `nartctl-host` starts. In particular, Tower's lingering rootless Docker
+user service and the system Host service start independently after boot. Before
+freezing the inventory used by local status and `HostHello`, the Host repeats
+its same strict, read-only inspection for a bounded 30-second stabilization
+window. A dependency must actually pass its normal version, ownership,
+architecture, and identity checks; elapsed time never converts an unavailable
+check into ready. If the window expires, the final unavailable inventory is
+reported honestly.
+
 The Host capacity ledger owns atomic reservations for VM slots, the image-builder
 subset, vCPUs, memory MiB, and disk GiB. Every requested dimension must be
 positive and within its per-VM ceiling. A failed aggregate reservation changes

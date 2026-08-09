@@ -788,6 +788,15 @@ docker:
   expectedArchitecture: amd64
 ```
 
+The lingering user manager and `nartctl-host.service` are independent systemd
+service graphs. On Tower's first qualified unclean reboot, the Host process
+started before rootless Docker had published that socket. The daemon recovered
+normally moments later, but the original one-shot Host inspection remained
+stale and reported `ready=false`. The Host now repeats the same strict
+inspection within a bounded 30-second startup stabilization window before
+publishing local status and `HostHello`. This is application-level ordering;
+do not hard-code Tower's machine-local UID into the portable system unit.
+
 The system `nartctl-host.service` keeps `/home` and `/root` inaccessible and
 mounts `/run/user` read-only in its service namespace. This permits connection
 to the service identity's socket without allowing the Host agent to modify user
