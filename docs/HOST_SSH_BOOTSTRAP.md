@@ -1913,6 +1913,32 @@ owner-only and inaccessible to `nartctl`. Locking 1Password must change only the
 optional identity state to `needs-owner-unlock`; it must not stop the bridge,
 Host service, Controller session, or credentialless Sandboxes.
 
+#### Observed v0.12.5 filtered owner-agent proof
+
+The production proof completed on 2026-08-09 with release `v0.12.5`, commit
+`bf69d1be22624486e9561f53e8e5abc53fe6a641`, and protocol 9:
+
+- `nartctl-owner-agent-bridge.service` and `nartctl-host.service` were both
+  loaded, enabled, active, and running after the reviewed units were installed.
+- The stable socket was labeled `system_u:object_r:var_run_t:s0`, owned by
+  `nartctower:nartctl`, and mode `0660` at
+  `/run/nartctl-owner-agent/tower-github.sock`.
+- With the Tower desktop agent unavailable, the bridge remained active, the
+  raw owner socket refused connections, the filtered socket failed closed, and
+  Host inventory reported `needs-owner-unlock`. The main Host unit retained
+  `InaccessiblePaths=/home /root` and could not use the raw owner socket.
+- After the owner logged into Tower's desktop and unlocked 1Password, the
+  existing bridge recovered without a service restart. Both the raw owner view
+  and filtered service view reported the pinned ED25519 identity
+  `SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`.
+- The filtered request ran as `nartctl`, returned exactly the configured Tower
+  identity, and Host inventory changed to `ready` with detail
+  `pinned public identity is available from the configured agent`.
+
+This proves the physical Host boundary only. The raw desktop socket is not a
+Guest transport, and no Sandbox receives it directly. The next boundary is the
+subject-scoped Host-to-Guest relay described in the architecture document.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.
