@@ -492,9 +492,20 @@ nartctl-host version
 nartctl-host status [--json]
 nartctl-host doctor [--json]
 nartctl-host inventory [--json]
+nartctl-host owner-agent-bridge --config <path> --upstream-socket <path>
 ```
 
-The service mode and diagnostic commands share typed read-only inspection code.
+The bridge reads its stable output socket and pinned fingerprint from the same
+strict Host configuration as the service, so the systemd unit cannot silently
+drift to another identity. It is a supervised infrastructure mode, not a
+diagnostic or arbitrary socket proxy. It opens at most four concurrent
+downstream connections, gives
+each connection a 30-minute absolute deadline, limits individual signing
+payloads to 256 KiB, lists only the pinned identity, and rejects add, remove,
+lock, unlock, and extension requests. It may create its stable output socket
+before the owner-session agent is available; individual connections then fail
+closed until the owner unlocks 1Password. The service mode and diagnostic
+commands share typed read-only inspection code.
 Host configuration is a single versioned YAML document decoded with
 `yaml.Decoder.KnownFields(true)`, a 1 MiB bound, no aliases, no unknown fields,
 and no group/world-writable file. It defines positive per-run defaults,
@@ -1485,6 +1496,17 @@ Root owns `/etc/nartctl` and grants the `nartctl` group read/traverse access;
 hand. It exposes `/run/user` read-only so the service can connect to its rootless
 Docker socket while keeping `/home` and `/root` inaccessible. Root continues to
 own all installed executables and version-switch links.
+
+Tower also runs `nartctl-owner-agent-bridge.service` as
+`nartctower:nartctl`. Systemd creates `/run/nartctl-owner-agent` with mode
+`0750`; the bridge publishes `tower-github.sock` with mode `0660`. The main Host
+unit wants and starts after the bridge, but the identity remains optional so a
+locked or absent owner agent cannot stop credentialless reconciliation. The
+bridge is `PartOf=nartctl-host.service`, so an installer-driven Host restart
+also reloads the bridge from the newly selected `/opt/nartctl/current` release.
+The bridge unit exposes only `AF_UNIX`, keeps the home filesystem read-only, and
+has no device access. The main Host unit continues to make `/home` inaccessible
+and can reach only the filtered runtime socket.
 
 Host, Guest, image-builder, pinned boot kernel where applicable, and the reviewed Host configuration are activated
 as one bounded installation transaction:

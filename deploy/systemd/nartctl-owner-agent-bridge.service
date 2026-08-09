@@ -1,0 +1,32 @@
+[Unit]
+Description=nartctl filtered owner SSH-agent bridge
+Before=nartctl-host.service
+PartOf=nartctl-host.service
+
+[Service]
+Type=simple
+User=nartctower
+Group=nartctl
+ExecStart=/opt/nartctl/current/nartctl-host owner-agent-bridge --config /etc/nartctl/host.yaml --upstream-socket /home/nartctower/.1password/agent.sock
+Restart=on-failure
+RestartSec=5s
+RuntimeDirectory=nartctl-owner-agent
+RuntimeDirectoryMode=0750
+UMask=0007
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/nartctl-owner-agent
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+DevicePolicy=closed
+
+[Install]
+WantedBy=multi-user.target

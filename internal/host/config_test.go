@@ -48,7 +48,7 @@ onePassword:
   enabled: true
 gitSsh:
   mode: agent
-  agentSocket: /home/nartctower/.1password/agent.sock
+  agentSocket: /run/nartctl-owner-agent/tower-github.sock
   publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
   displayName: tower-github
 `
@@ -67,7 +67,7 @@ func TestLoadConfigStrictlyDecodesProductionShape(t *testing.T) {
 	if config.Identity.HostID != "bcb79378-96ae-4ad0-a7b7-2801e234b6c4" || config.Controller.TailscaleNodeID != "nibEFqbuvF11CNTRL" {
 		t.Fatalf("unexpected session identity config: %+v", config)
 	}
-	if config.GitSSH.AgentSocket != "/home/nartctower/.1password/agent.sock" {
+	if config.GitSSH.AgentSocket != "/run/nartctl-owner-agent/tower-github.sock" {
 		t.Fatalf("unexpected agent socket: %q", config.GitSSH.AgentSocket)
 	}
 }
@@ -99,6 +99,9 @@ func TestTowerDeploymentConfigMatchesStrictSchema(t *testing.T) {
 		config.Docker.OwnershipMode != "rootless" ||
 		config.Docker.ExpectedArchitecture != "amd64" {
 		t.Fatalf("unexpected Tower Docker configuration: %+v", config.Docker)
+	}
+	if config.GitSSH.AgentSocket != "/run/nartctl-owner-agent/tower-github.sock" {
+		t.Fatalf("Tower must use the filtered owner-agent bridge: %+v", config.GitSSH)
 	}
 }
 
@@ -255,7 +258,7 @@ func validTestConfig() Config {
 		OnePassword: OnePasswordConfig{Enabled: true},
 		GitSSH: GitSSHConfig{
 			Mode:                 "agent",
-			AgentSocket:          "/home/nartctower/.1password/agent.sock",
+			AgentSocket:          "/run/nartctl-owner-agent/tower-github.sock",
 			PublicKeyFingerprint: "SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0",
 			DisplayName:          "tower-github",
 		},

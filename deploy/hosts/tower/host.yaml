@@ -38,6 +38,6 @@ onePassword:
   enabled: true
 gitSsh:
   mode: agent
-  agentSocket: /home/nartctower/.1password/agent.sock
+  agentSocket: /run/nartctl-owner-agent/tower-github.sock
   publicKeyFingerprint: SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0
   displayName: tower-github

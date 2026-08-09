@@ -506,6 +506,16 @@ The socket is owned by that account, and the `nartctl-host` systemd service runs
 as the separate `nartctl` identity with home-directory protection. Do not relax
 the socket permissions or expose every desktop-agent identity to the service.
 
+The reviewed service boundary uses the same installed `nartctl-host` binary in
+`owner-agent-bridge` mode. The companion systemd unit runs that mode as
+`nartctower:nartctl`, reads only the unchanged owner socket, selects the pinned
+fingerprint from `/etc/nartctl/host.yaml`, and publishes only that signer at
+`/run/nartctl-owner-agent/tower-github.sock`. The main Host configuration points
+to the filtered socket; it never points the `nartctl` service at the raw
+1Password socket. The bridge rejects agent mutation, locking, extensions,
+unselected signatures, and signing payloads over 256 KiB. It permits at most
+four simultaneous connections with a 30-minute deadline per connection.
+
 Tower's Phase 1 policy is **owner-present unlock**. After a reboot, after
 1Password locks or quits, or when the selected identity has not yet been
 authorized for the relay process, Git-dependent acceptance, Prepare, launch, or
@@ -1798,6 +1808,110 @@ The production proof completed on 2026-08-09 with release `v0.12.4`, commit
   connected, the WorkOrder replayed as succeeded with the same Guest boot ID,
   repository evidence, command result, result hash, mtime, size, and Firecracker
   PID. No second materialization, workload execution, or VM occurred.
+
+### Filtered Tower owner-agent bridge
+
+The exact repository proof above deliberately needed no network or SSH
+signature. Before a retained Sandbox may fetch or push through Tower's GitHub
+identity, install the reviewed two-unit boundary and a Host release containing
+`owner-agent-bridge` mode. This remains a distinct prerequisite from the
+subject-scoped Host-to-Guest relay: first prove the physical Host service can
+see exactly one filtered signer without gaining access to the raw 1Password
+socket.
+
+The reviewed files are:
+
+- `deploy/systemd/nartctl-owner-agent-bridge.service`, which runs as
+  `nartctower:nartctl`, creates the group-restricted runtime directory, and
+  reads the owner-only 1Password socket through a read-only home view; and
+- `deploy/systemd/nartctl-host.service`, which wants and starts after the
+  bridge, remains unable to traverse `/home`, and continues running when the
+  optional owner identity needs unlock.
+
+After installing the matching release on M5 and Tower, stage both reviewed
+units from the repository root on M5. Do not start the bridge against an older
+Host binary that lacks the subcommand:
+
+```sh
+owner_agent_unit_stage="$(
+  ssh tower 'mktemp -d /tmp/nartctl-owner-agent-unit.XXXXXX'
+)"
+
+scp \
+  deploy/systemd/nartctl-owner-agent-bridge.service \
+  deploy/systemd/nartctl-host.service \
+  "tower:$owner_agent_unit_stage/"
+
+shasum -a 256 \
+  deploy/systemd/nartctl-owner-agent-bridge.service \
+  deploy/systemd/nartctl-host.service
+```
+
+In the existing Tower SSH pane, substitute the printed staging directory and
+the two M5 digests. Install only after both checks pass:
+
+```sh
+owner_agent_unit_stage='<printed-staging-directory>'
+owner_agent_bridge_sha='<printed-bridge-unit-sha256>'
+host_unit_sha='<printed-host-unit-sha256>'
+
+printf '%s  %s\n' \
+  "$owner_agent_bridge_sha" \
+  "$owner_agent_unit_stage/nartctl-owner-agent-bridge.service" |
+  sha256sum --check --strict
+
+printf '%s  %s\n' \
+  "$host_unit_sha" \
+  "$owner_agent_unit_stage/nartctl-host.service" |
+  sha256sum --check --strict
+
+sudo install -o root -g root -m 0644 \
+  "$owner_agent_unit_stage/nartctl-owner-agent-bridge.service" \
+  /etc/systemd/system/nartctl-owner-agent-bridge.service
+
+sudo install -o root -g root -m 0644 \
+  "$owner_agent_unit_stage/nartctl-host.service" \
+  /etc/systemd/system/nartctl-host.service
+
+sudo restorecon -Fv \
+  /etc/systemd/system/nartctl-owner-agent-bridge.service \
+  /etc/systemd/system/nartctl-host.service
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now nartctl-owner-agent-bridge.service
+sudo systemctl restart nartctl-host.service
+```
+
+The bridge is allowed to be active while 1Password is locked: its stable socket
+exists, but identity requests fail closed. After logging into Tower's desktop,
+unlocking 1Password, and authorizing the bridge process, prove the exact
+boundary from the existing Tower SSH pane:
+
+```sh
+systemctl show nartctl-owner-agent-bridge.service \
+  --property=LoadState \
+  --property=ActiveState \
+  --property=SubState \
+  --property=MainPID
+
+namei -l /run/nartctl-owner-agent/tower-github.sock
+ls -lZ /run/nartctl-owner-agent/tower-github.sock
+
+sudo -u nartctl env \
+  SSH_AUTH_SOCK=/run/nartctl-owner-agent/tower-github.sock \
+  ssh-add -l -E sha256
+
+sudo -u nartctl /usr/local/bin/nartctl-host inventory --json |
+  jq '.gitSshIdentity'
+```
+
+Acceptance requires one and only one exposed identity with fingerprint
+`SHA256:ObbPAfnyeZVtpl5yRXp/5gZ5x1Q6EksAvlU5zxQyVo0`, socket ownership
+`nartctower:nartctl` and mode `0660`, and Host inventory readiness `ready` for
+`tower-github`. The raw `/home/nartctower/.1password/agent.sock` remains
+owner-only and inaccessible to `nartctl`. Locking 1Password must change only the
+optional identity state to `needs-owner-unlock`; it must not stop the bridge,
+Host service, Controller session, or credentialless Sandboxes.
 
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed

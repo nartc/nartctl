@@ -12,6 +12,24 @@ import (
 	"github.com/nartc/nartctl/internal/host"
 )
 
+func TestOwnerAgentBridgeRejectsIncompleteConfiguration(t *testing.T) {
+	t.Parallel()
+
+	err := run([]string{"owner-agent-bridge"})
+	if err == nil || !strings.Contains(err.Error(), "requires --upstream-socket") {
+		t.Fatalf("unexpected incomplete bridge result: %v", err)
+	}
+}
+
+func TestOwnerAgentBridgeRejectsPositionalArguments(t *testing.T) {
+	t.Parallel()
+
+	err := runOwnerAgentBridge([]string{"unexpected"})
+	if err == nil || !strings.Contains(err.Error(), "accepts no positional arguments") {
+		t.Fatalf("unexpected positional bridge result: %v", err)
+	}
+}
+
 func TestInspectStartupReadinessRetriesUntilRequiredDependenciesRecover(t *testing.T) {
 	t.Parallel()
 

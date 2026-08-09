@@ -1,7 +1,7 @@
 [Unit]
 Description=nartctl Host agent
-Wants=network-online.target
-After=network-online.target tailscaled.service
+Wants=network-online.target nartctl-owner-agent-bridge.service
+After=network-online.target tailscaled.service nartctl-owner-agent-bridge.service
 
 [Service]
 Type=simple

@@ -20,6 +20,7 @@ import (
 	"github.com/nartc/nartctl/internal/hostinventory"
 	"github.com/nartc/nartctl/internal/hostreconcile"
 	"github.com/nartc/nartctl/internal/hostsession"
+	"github.com/nartc/nartctl/internal/owneragent"
 	"github.com/nartc/nartctl/internal/protocol"
 	"github.com/nartc/nartctl/internal/runner"
 	"github.com/nartc/nartctl/internal/runner/firecracker"
@@ -49,7 +50,7 @@ func main() {
 
 func run(arguments []string) error {
 	if len(arguments) == 0 {
-		return errors.New("usage: nartctl-host <version|serve|status|doctor|inventory>")
+		return errors.New("usage: nartctl-host <version|serve|status|doctor|inventory|owner-agent-bridge>")
 	}
 	switch arguments[0] {
 	case "version":
@@ -62,9 +63,39 @@ func run(arguments []string) error {
 		return runDoctor(arguments[1:])
 	case "inventory":
 		return runInventory(arguments[1:])
+	case "owner-agent-bridge":
+		return runOwnerAgentBridge(arguments[1:])
 	default:
 		return fmt.Errorf("unknown nartctl-host command %q", arguments[0])
 	}
+}
+
+func runOwnerAgentBridge(arguments []string) error {
+	flags := flag.NewFlagSet("owner-agent-bridge", flag.ContinueOnError)
+	configPath := flags.String("config", "/etc/nartctl/host.yaml", "installed Host configuration")
+	upstreamSocket := flags.String("upstream-socket", "", "owner-session SSH-agent socket")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("owner-agent-bridge accepts no positional arguments")
+	}
+	if *upstreamSocket == "" {
+		return errors.New("owner-agent-bridge requires --upstream-socket")
+	}
+	config, err := host.LoadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	if config.GitSSH.Mode != "agent" {
+		return errors.New("owner-agent-bridge requires Host gitSsh agent mode")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return (owneragent.Server{
+		UpstreamSocket: *upstreamSocket, SocketPath: config.GitSSH.AgentSocket,
+		PublicKeyFingerprint: config.GitSSH.PublicKeyFingerprint, Logger: slog.Default(),
+	}).Serve(ctx)
 }
 
 func runVersion(arguments []string) error {
