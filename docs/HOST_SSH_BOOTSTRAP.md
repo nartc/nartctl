@@ -1667,22 +1667,47 @@ The production proof completed on 2026-08-07/08 with release `v0.11.1`, commit
   mtime epoch `1786147747`, and size `1319`, while the retained Firecracker PID
   remained `233893`.
 
-### Exact repository materialization proof (protocol 8)
+### Exact repository materialization proof (protocol 9)
 
 The next WorkOrder proof advances from a credentialless command in an empty
-workspace to a verified exact checkout. Use one matched protocol-8 release for
+workspace to a verified exact checkout. Use one matched protocol-9 release for
 M5, Tower, Guest, image builder, and a fresh Git-capable base image. The current
 `debian:13-slim` image is not sufficient because it intentionally contains no
 Git. This proof is still networkless and does not require Tower's 1Password
 agent to be unlocked.
 
 The current matched fixture is
-`deploy/environments/buildpack-deps-trixie-scm-v0.12.2.json`. It advances the
-same Environment to revision 2 and names the protocol-9 Guest from the installed
-`v0.12.2` release. It pins Docker's official Linux AMD64
+`deploy/environments/buildpack-deps-trixie-scm-v0.12.3.json`. It advances the
+same Environment to revision 3 and names the protocol-9 Guest from the installed
+`v0.12.3` release. It pins Docker's official Linux AMD64
 `buildpack-deps:trixie-scm` manifest to
 `sha256:8f6dd7e896309988842cae236958aa8b132a68a8277a1fcb250a3644d54947c5`;
 the mutable tag is documentation only and is never sent to the Host.
+
+The revision-2 `v0.12.2` request
+`e0459fa8-656f-4b85-ab64-08fc661d890e` was accepted while Tower was offline
+after an unclean reboot. When the Host returned, it reconciled the durable
+request before the independently managed rootless Docker service had published
+`/run/user/967/docker.sock`, so the build terminally failed at the exact-image
+pull boundary. Keep that result as immutable failure evidence; do not retry its
+build ID or reuse its older Guest revision. Release `v0.12.3`, commit
+`fbeaab26283f09c7493e9c869f348ed98a997ad2`, adds a bounded 30-second startup
+stabilization window before the Host publishes readiness or accepts reconciled
+work.
+
+Register the matched revision and request a fresh build:
+
+```sh
+nartctl environment register \
+  /Users/nartc/code/github/nartc/nartctl/deploy/environments/buildpack-deps-trixie-scm-v0.12.3.json
+
+nartctl image build \
+  --environment-revision-id 9ab0a33c-8967-4399-9c80-29a2070c9027 \
+  --host tower \
+  --disk-gib 4 \
+  --vcpus 2 \
+  --memory-mib 2048
+```
 
 From the repository root on M5, create the bundle and request together in an
 untracked temporary directory. Replace `<successful-git-image-build-id>` only
