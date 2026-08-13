@@ -506,10 +506,10 @@ The entities have separate, non-overlapping state responsibilities:
 - **execution-epoch state:** `pending | running | succeeded | failed |
   interrupted | fenced`;
 - **condition:** an operator-actionable fact such as `waiting-for-host`,
-  `needs-secret-unlock`, `needs-ssh-unlock`, `needs-guest-upgrade`,
-  `needs-agent-resume`, `needs-attention`, `preview-verification-failed`,
-  `host-disk-critical`, `recovery-failed`, `lost`, or
-  `unrecognized-after-controller-restore`,
+  `needs-secret-unlock`, `needs-ssh-unlock`, `needs-owner-approval`,
+  `needs-guest-upgrade`, `needs-agent-resume`, `needs-attention`,
+  `preview-verification-failed`, `host-disk-critical`, `recovery-failed`,
+  `lost`, or `unrecognized-after-controller-restore`,
   attached to the exact Host, WorkOrder, Sandbox, attempt, or execution epoch
   that owns the problem.
 
@@ -1066,6 +1066,19 @@ this touch point later proves too inconvenient, the same Host identity boundary
 already supports an explicitly provisioned, service-readable dedicated
 `keyFile` on the encrypted Host; that is an owner setup choice rather than a
 different WorkOrder or Template model.
+
+An owner-present signer must not require the operator to watch the physical Host
+as the normal product workflow. When an otherwise available identity is waiting
+for interactive authorization, the Controller projects
+`needs-owner-approval` on the exact WorkOrder attempt or epoch, and the dashboard
+shows the Host, selected public identity, bounded deadline, and whether the
+request can resume. Notification and approval UX may direct the owner to the
+secret manager's trusted surface; nartctl never fabricates approval or captures
+the private key. If the configured agent cannot expose an actionable pending
+state, nartctl may conservatively derive the condition from a bounded in-flight
+signing request and its final refusal. Fully unattended operation requires the
+explicit encrypted-Host `keyFile` mode rather than silently weakening this
+owner-present policy.
 
 ### Environment and Template configuration
 

@@ -1977,6 +1977,52 @@ or the bridge session ends. Credentialless work never asks the signer. A
 suppressed background approval may appear as `SSH request waiting` in Tower's
 1Password system-tray menu.
 
+### Observed v0.13.1 approval-deadline proof
+
+The matched production proof completed on 2026-08-12 with release `v0.13.1`,
+commit `63ea99bf980114ed061f00edcf5100f55584a453`, and protocol 10:
+
+- Environment revision 6 `5b635cec-3f72-444a-ab23-aa82f2197c16` produced
+  uncached build `8c873245-688b-42e5-8c04-e5a7ebc44f09`, base-image ID
+  `41f9ca77db448f82414549c0046e0fe2bb7d4374c6f1284b33eb012e6eb96962`,
+  and disk digest
+  `sha256:d28e65e65029c4b69cc18533fe845a5299d2c359122c3c901976553b0cc5a3e5`.
+- WorkOrder `359275bb-2b20-4734-b1f2-4a64ece4e74e` placed Sandbox
+  `5cf7cb0e-e2db-437b-94b1-16828c9d48a8` on Tower and materialized the exact
+  773799-byte repository bundle at the release commit.
+- Guest boot `fb5a4a1b-c354-4b3d-9ec2-bdde0961f0b5` listed exactly the pinned
+  `tower-github` identity, asked it to sign the `nartctl.agent-relay`
+  namespaced payload, verified the ED25519 signature locally, and returned
+  `relay-proof=verified`.
+- The immediately preceding matched v0.13.1 attempt remained bounded for about
+  79 seconds and returned `agent refused operation` with `timedOut: false`,
+  directly proving that the old fixed 15-second relay cutoff no longer ended
+  the signing request. The successful retry completed in about 28 seconds with
+  exit zero, no timeout, and no output truncation. WorkOrder evidence does not
+  reveal whether 1Password displayed an approval or reused a current
+  authorization; that policy remains owned by 1Password.
+
+The live sequence also proved why an immutable WorkOrder must use a base image
+matched to the active Host release. A mistakenly submitted v0.13.0 launch could
+not be accepted by the v0.13.1 Host and remained queued until the matching
+v0.13.0 Host was temporarily restored. After acceptance it failed terminally
+when the old relay received `agent refused operation`. The Sandbox was
+discarded through Controller desired state before v0.13.1 was restored and the
+matched proof above was submitted. A launch-specific image-identity rejection
+must become a terminal WorkOrder observation rather than repeatedly tearing
+down the complete Host session; that failure-boundary hardening remains
+follow-up work.
+
+Manual attention to Tower is acceptable for this development qualification,
+but it is not the final operator experience. Owner-present signing that cannot
+proceed must surface as a Controller-visible approval condition with the Host,
+identity, bounded deadline, and resume behavior, rather than appearing as an
+opaque pending WorkOrder or late command failure. The product may notify the
+owner and resume after approval, while 1Password remains the authority that
+decides where and how approval occurs. A Host that must operate unattended uses
+the already-defined dedicated `keyFile` mode on the encrypted Host instead of
+weakening or bypassing the owner-present agent boundary.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.

@@ -474,6 +474,16 @@ dedicated `keyFile` on the encrypted Host is the supported unattended personal
 alternative. Do not make the raw socket group-readable, add the service account
 to the owner's session, or expose unselected agent identities.
 
+The final Controller and dashboard experience must distinguish an unavailable
+identity from an available signer waiting for owner authorization. The latter
+is projected as `needs-owner-approval`, identifies the Host and pinned public
+identity, preserves the bounded request deadline, and resumes the same attempt
+when authorization succeeds. It may notify or deep-link to 1Password's trusted
+approval surface, but it does not proxy approval or key material through the
+Controller. A local-only approval surface is acceptable during development;
+production workloads that cannot depend on owner presence select the dedicated
+encrypted-Host `keyFile` mode.
+
 For each Sandbox epoch or Prepare attempt, the Host creates a bounded relay
 backed by that configured identity and serves agent-protocol messages only for
 the current subject/epoch.
