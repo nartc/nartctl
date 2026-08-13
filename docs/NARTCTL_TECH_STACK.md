@@ -902,6 +902,18 @@ two-minute fallback applies only to callers that provide no deadline, allowing
 time for interactive 1Password approval without creating an unbounded signer
 request.
 
+The shared Go network-policy package is the first implementation of the
+NetworkBackend destination gate. It uses `net/netip`, a bounded read-only
+iproute2 JSON topology snapshot on Linux, and injected resolver/exact-dialer
+seams. Literal addresses and every address returned by DNS are checked before
+the dialer receives only a numeric endpoint. Unit tests cover Host/control,
+metadata, loopback, link-local, multicast, RFC 1918, ULA, Tailscale, live
+Host/on-link/gateway, peer-Guest, public-hairpin alias, and Template-denied
+destinations, including IPv4-mapped IPv6 and mixed safe/unsafe DNS answers.
+This package is not by itself a qualified Guest network: Firecracker TAP,
+nftables/firewalld, DNS, pinned `known_hosts`, and the live isolation matrix
+remain required before the Host reports `privateNetworkIsolation: ready`.
+
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
 immutable; exact writes are idempotent; changed content must advance the

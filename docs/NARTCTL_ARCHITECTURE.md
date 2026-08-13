@@ -2928,6 +2928,19 @@ subject-scoped signer transport; GitHub fetch/push still requires the separately
 qualified Guest network policy and pinned `known_hosts`. Template
 Init/readiness, protected inputs, and Pi remain later capabilities.
 
+The first shared network-policy substrate now exists without claiming that a
+Guest network is qualified. It snapshots Linux interface addresses, directly
+connected and router-advertised prefixes, and gateways through bounded
+iproute2 JSON; combines those facts with Host control addresses, peer-Guest
+prefixes, configured public hairpin aliases, and Template-denied prefixes; and
+rejects the complete destination set in the NetworkBackend contract. Its TCP
+dial boundary resolves each hostname at connection time, authorizes every DNS
+answer before opening a socket, and passes only an exact numeric endpoint to
+the underlying dialer. This closes the policy and DNS-rebinding seam in normal
+tests. It does not add a Firecracker NIC, TAP, nftables state, DNS service, or
+private-Git path, so `privateNetworkIsolation` remains `unproven` until the
+native backend and live negative/positive matrix pass.
+
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
 accepts only a `GuestHello` whose Sandbox, Guest release, prepared-image
