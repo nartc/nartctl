@@ -20,6 +20,14 @@ type InstalledIdentity struct {
 	ProtocolVersion int
 }
 
+type baseImageLaunchRejection struct {
+	detail string
+}
+
+func (rejection baseImageLaunchRejection) Error() string {
+	return rejection.detail
+}
+
 type BaseImageResolver interface {
 	Resolve(protocol.WorkOrderLaunchIntent, InstalledIdentity) (string, error)
 }
@@ -33,11 +41,11 @@ func (resolver InstalledBaseImageResolver) Resolve(intent protocol.WorkOrderLaun
 		return "", errors.New("WorkOrder base-image data directory must be an absolute non-root path")
 	}
 	if !baseImageIDPattern.MatchString(intent.BaseImageID) {
-		return "", errors.New("WorkOrder base-image compatibility ID is invalid")
+		return "", baseImageLaunchRejection{detail: "WorkOrder base-image compatibility ID is invalid"}
 	}
 	const bytesPerGiB = uint64(1024 * 1024 * 1024)
 	if intent.Resources.DiskGiB > uint64(math.MaxInt64)/bytesPerGiB {
-		return "", errors.New("WorkOrder disk size exceeds the supported range")
+		return "", baseImageLaunchRejection{detail: "WorkOrder disk size exceeds the supported range"}
 	}
 	directory := filepath.Join(resolver.DataDirectory, "images", "base", intent.BaseImageID)
 	info, err := os.Lstat(directory)
@@ -60,7 +68,7 @@ func (resolver InstalledBaseImageResolver) Resolve(intent protocol.WorkOrderLaun
 		manifest.Builder.Name != "nartctl-image-builder" || manifest.Builder.OS != "linux" || manifest.Builder.Arch != "amd64" ||
 		manifest.Disk.FileName != imagebuilder.DiskFileName || manifest.Disk.FileSystem != "ext4" ||
 		manifest.Disk.Size != wantDiskBytes || manifest.Disk.Digest != string(intent.DiskDigest) {
-		return "", errors.New("base-image manifest does not match the WorkOrder launch identity")
+		return "", baseImageLaunchRejection{detail: "base-image manifest does not match the WorkOrder launch identity"}
 	}
 	diskPath := filepath.Join(directory, imagebuilder.DiskFileName)
 	if err := imagebuilder.VerifyDisk(diskPath, manifest.Disk); err != nil {

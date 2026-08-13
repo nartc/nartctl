@@ -772,7 +772,10 @@ human-readable reason. Duplicate IDs and cross-Host desired records fail the
 resync closed. Plans carry the matching Host boot ID and Controller incarnation
 ID and replace their prior rows in the same SQLite transaction as inventory and
 the `synchronized` marker. A new connection therefore keeps the last accepted
-plan visible until its replacement snapshot validates.
+plan visible until its replacement snapshot validates. Planning also joins the
+Sandbox's current placement attempt. If a retained Sandbox is stopped after
+that attempt reached `succeeded`, `failed`, or `fenced`, the plan is `blocked`
+with terminal-attempt evidence instead of the ineligible `cold-boot-disk`.
 
 Protocol version 5 adds bounded recovery-readiness evidence to each Host-local
 Sandbox inventory row. Before the first Firecracker boot, Host atomically

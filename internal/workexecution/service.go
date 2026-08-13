@@ -47,6 +47,18 @@ type Service struct {
 	reservations     map[protocol.RandomID]*host.Reservation
 }
 
+type launchRejection struct {
+	cause error
+}
+
+func (rejection launchRejection) Error() string {
+	return rejection.cause.Error()
+}
+
+func (rejection launchRejection) Unwrap() error {
+	return rejection.cause
+}
+
 func (service *Service) Reconcile(ctx context.Context, desired protocol.DesiredState) ([]protocol.ObservedWorkOrderExecution, error) {
 	if err := service.validate(); err != nil {
 		return nil, err
@@ -84,7 +96,20 @@ func (service *Service) Reconcile(ctx context.Context, desired protocol.DesiredS
 		if !present {
 			accepted, err = service.accept(ctx, intent, ownership)
 			if err != nil {
-				return nil, err
+				var rejected launchRejection
+				if !errors.As(err, &rejected) {
+					return nil, err
+				}
+				observation, accepted, err = service.rejectBeforeLaunch(intent, ownership, rejected)
+				if err != nil {
+					return nil, err
+				}
+				stateBySandbox[intent.SandboxID] = accepted
+				if err := writeResult(resultPath, intent, observation); err != nil {
+					return nil, fmt.Errorf("persist rejected WorkOrder %s result: %w", intent.WorkOrderID, err)
+				}
+				observations = append(observations, observation)
+				continue
 			}
 			stateBySandbox[intent.SandboxID] = accepted
 		} else if err := matchAcceptedOwnership(accepted, ownership); err != nil {
@@ -112,6 +137,12 @@ func (service *Service) accept(ctx context.Context, intent protocol.WorkOrderLau
 	}
 	sourcePath, err := service.Images.Resolve(intent, service.Installed)
 	if err != nil {
+		var rejected baseImageLaunchRejection
+		if errors.As(err, &rejected) {
+			return workrecovery.AcceptedState{}, launchRejection{
+				cause: fmt.Errorf("resolve WorkOrder base image: %w", err),
+			}
+		}
 		return workrecovery.AcceptedState{}, fmt.Errorf("resolve WorkOrder base image: %w", err)
 	}
 	reservation, err := service.Capacity.Reserve("work-order:"+string(intent.WorkOrderID), host.ResourceRequest{
@@ -164,6 +195,41 @@ func (service *Service) accept(ctx context.Context, intent protocol.WorkOrderLau
 	service.holdReservation(intent.WorkOrderID, reservation)
 	held = true
 	return state, nil
+}
+
+func (service *Service) rejectBeforeLaunch(
+	intent protocol.WorkOrderLaunchIntent,
+	ownership launchOwnership,
+	cause error,
+) (protocol.ObservedWorkOrderExecution, workrecovery.AcceptedState, error) {
+	root := filepath.Join(service.DataDirectory, "sandboxes")
+	sandboxDirectory := filepath.Join(root, string(intent.SandboxID))
+	if filepath.Dir(sandboxDirectory) != root {
+		return protocol.ObservedWorkOrderExecution{}, workrecovery.AcceptedState{}, errors.New("rejected WorkOrder Sandbox path escapes its root")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return protocol.ObservedWorkOrderExecution{}, workrecovery.AcceptedState{}, fmt.Errorf("create rejected WorkOrder root: %w", err)
+	}
+	if err := os.Mkdir(sandboxDirectory, 0o700); err != nil {
+		return protocol.ObservedWorkOrderExecution{}, workrecovery.AcceptedState{}, fmt.Errorf("create rejected WorkOrder Sandbox directory: %w", err)
+	}
+	state := workrecovery.AcceptedState{
+		SchemaVersion: workrecovery.AcceptanceSchemaVersion,
+		WorkOrder:     ownership.workOrder,
+		AgentRun:      ownership.agentRun,
+		Attempt:       ownership.attempt,
+		Sandbox:       ownership.sandbox,
+		Epochs:        ownership.epochs,
+	}
+	observation, state, err := service.fail(state, intent, cause, nil, nil)
+	if err != nil {
+		acceptedPath := filepath.Join(sandboxDirectory, workrecovery.AcceptanceFileName)
+		if _, inspectErr := os.Lstat(acceptedPath); errors.Is(inspectErr, os.ErrNotExist) {
+			_ = os.Remove(sandboxDirectory)
+		}
+		return protocol.ObservedWorkOrderExecution{}, state, fmt.Errorf("durably reject WorkOrder before launch: %w", err)
+	}
+	return observation, state, nil
 }
 
 func (service *Service) execute(ctx context.Context, intent protocol.WorkOrderLaunchIntent, state workrecovery.AcceptedState) (protocol.ObservedWorkOrderExecution, workrecovery.AcceptedState, error) {

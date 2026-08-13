@@ -5,6 +5,7 @@ import {
 	IncarnationId,
 	NonEmptyString,
 	NonNegativeInteger,
+	type PlacementAttempt,
 	type Sandbox,
 	SandboxDesiredState,
 	SandboxId,
@@ -196,6 +197,7 @@ export class HostResyncStore extends Context.Service<
 			controllerIncarnationId: typeof IncarnationId.Type,
 			restartEvidence: typeof HostRestartEvidence.Type,
 			desiredSandboxes: ReadonlyArray<Sandbox>,
+			placementAttempts: ReadonlyArray<PlacementAttempt>,
 			sandboxInventory: ReadonlyArray<ObservedSandboxInventory>,
 			now: typeof Timestamp.Type,
 		) => Effect.Effect<
@@ -309,6 +311,7 @@ export const HostResyncStoreLive = Layer.effect(
 					controllerIncarnationId,
 					restartEvidence,
 					desiredSandboxes,
+					placementAttempts,
 					sandboxInventory,
 					now,
 				) {
@@ -330,6 +333,7 @@ export const HostResyncStoreLive = Layer.effect(
 									bootId,
 									controllerIncarnationId,
 									desiredSandboxes,
+									placementAttempts,
 									sandboxInventory,
 									now,
 								);

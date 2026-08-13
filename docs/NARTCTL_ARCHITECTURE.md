@@ -2231,6 +2231,11 @@ full resync boundary.
    necessary but not sufficient for `cold-boot-disk`: that disposition is
    emitted only when the Host also reports validated `runner.json` recovery
    metadata. Missing metadata produces `blocked` rather than a guessed boot.
+   The comparison also includes the current placement attempt. A stopped
+   Sandbox whose attempt is already `succeeded`, `failed`, or `fenced` is
+   reported `blocked` with terminal-attempt evidence rather than advertised as
+   `cold-boot-disk`; only nonterminal ownership is eligible for automatic
+   recovery.
    A Host-minted recovery epoch is adopted when its accepted attempt remains
    current; if Controller state proves the attempt was explicitly superseded,
    the Host fences that epoch and preserves its disk for inspection.

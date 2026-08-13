@@ -237,6 +237,7 @@ export const serveAuthenticatedHostSession = Effect.fn("Controller.serveAuthenti
 						controller.incarnationId,
 						snapshot.restartEvidence,
 						sandboxDesired.sandboxes,
+						workOrderDesired.placementAttempts,
 						snapshot.sandboxInventory,
 						timestamp,
 					);

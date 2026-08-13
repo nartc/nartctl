@@ -115,6 +115,7 @@ layer(testLayer)("Host resync state", (it) => {
 				firstIncarnationId,
 				unknownRestartEvidence,
 				[desiredSandbox, incompatibleSandbox],
+				[],
 				sandboxInventory,
 				at("2026-08-06T10:01:01Z"),
 			);
@@ -147,6 +148,7 @@ layer(testLayer)("Host resync state", (it) => {
 					secondIncarnationId,
 					unknownRestartEvidence,
 					[desiredSandbox, desiredSandbox],
+					[],
 					sandboxInventory,
 					at("2026-08-06T10:02:01Z"),
 				)
@@ -172,6 +174,7 @@ layer(testLayer)("Host resync state", (it) => {
 				secondBootId,
 				secondIncarnationId,
 				uncleanRestartEvidence,
+				[],
 				[],
 				[],
 				at("2026-08-06T10:03:01Z"),
@@ -208,6 +211,7 @@ layer(testLayer)("Host resync state", (it) => {
 					secondBootId,
 					firstIncarnationId,
 					unknownRestartEvidence,
+					[],
 					[],
 					[],
 					at("2026-08-06T11:01:01Z"),

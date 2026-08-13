@@ -5,6 +5,7 @@ import {
 	IncarnationId,
 	NonEmptyString,
 	NonNegativeInteger,
+	type PlacementAttempt,
 	type Sandbox,
 	SandboxDesiredState,
 	SandboxId,
@@ -53,6 +54,7 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 	bootId: typeof BootId.Type,
 	controllerIncarnationId: typeof IncarnationId.Type,
 	desiredSandboxes: ReadonlyArray<Sandbox>,
+	placementAttempts: ReadonlyArray<PlacementAttempt>,
 	sandboxInventory: ReadonlyArray<ObservedSandboxInventory>,
 	plannedAt: typeof Timestamp.Type,
 ) {
@@ -68,6 +70,20 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 		}
 		desiredById.set(sandbox.id, sandbox);
 	}
+	const attemptsById = new Map<PlacementAttempt["id"], PlacementAttempt>();
+	for (const attempt of placementAttempts) {
+		if (attempt.hostId !== hostId) {
+			return yield* SandboxRecoveryPlanningError.make({
+				detail: `placement attempt ${attempt.id} belongs to Host ${attempt.hostId}, not ${hostId}`,
+			});
+		}
+		if (attemptsById.has(attempt.id)) {
+			return yield* SandboxRecoveryPlanningError.make({
+				detail: `placement attempts repeat PlacementAttempt ${attempt.id}`,
+			});
+		}
+		attemptsById.set(attempt.id, attempt);
+	}
 
 	const observedById = new Map<typeof SandboxId.Type, ObservedSandboxInventory>();
 	for (const observed of sandboxInventory) {
@@ -82,6 +98,20 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 	for (const sandboxId of sandboxIds) {
 		const desired = desiredById.get(sandboxId);
 		const observed = observedById.get(sandboxId);
+		const attempt =
+			desired?.currentAttemptId === undefined
+				? undefined
+				: attemptsById.get(desired.currentAttemptId);
+		if (desired?.currentAttemptId !== undefined && attempt === undefined) {
+			return yield* SandboxRecoveryPlanningError.make({
+				detail: `desired Sandbox ${sandboxId} references missing placement attempt ${desired.currentAttemptId}`,
+			});
+		}
+		if (attempt !== undefined && attempt.sandboxId !== sandboxId) {
+			return yield* SandboxRecoveryPlanningError.make({
+				detail: `desired Sandbox ${sandboxId} current placement attempt ${attempt.id} belongs to Sandbox ${attempt.sandboxId}`,
+			});
+		}
 		const makePlan = (
 			disposition: typeof SandboxRecoveryDisposition.Type,
 			reason: string,
@@ -139,6 +169,22 @@ export const planSandboxRecovery = Effect.fn("Controller.planSandboxRecovery")(f
 				makePlan(
 					"blocked",
 					"Destroy requires a later explicitly authorized reconciliation step; this recovery planner is read-only",
+				),
+			);
+			continue;
+		}
+		if (
+			desired.desiredState === "running" &&
+			observed.runtimeState !== "running" &&
+			attempt !== undefined &&
+			(attempt.state === "succeeded" ||
+				attempt.state === "failed" ||
+				attempt.state === "fenced")
+		) {
+			plans.push(
+				makePlan(
+					"blocked",
+					`Desired-running Sandbox has terminal placement attempt ${attempt.id} (${attempt.state}); retain it without automatic recovery until explicit retry or discard`,
 				),
 			);
 			continue;

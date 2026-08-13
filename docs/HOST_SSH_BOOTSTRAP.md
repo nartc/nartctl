@@ -2009,9 +2009,12 @@ v0.13.0 Host was temporarily restored. After acceptance it failed terminally
 when the old relay received `agent refused operation`. The Sandbox was
 discarded through Controller desired state before v0.13.1 was restored and the
 matched proof above was submitted. A launch-specific image-identity rejection
-must become a terminal WorkOrder observation rather than repeatedly tearing
-down the complete Host session; that failure-boundary hardening remains
-follow-up work.
+is now durably accepted as a failed ownership graph and terminal WorkOrder
+observation before any capacity, disk, Guest listener, or Firecracker mutation.
+The exact bounded failure replays from `work-order-result.json`; it no longer
+tears down the complete Host session or leaves the WorkOrder queued. Unexpected
+Host storage and runtime faults still fail the reconciliation session closed
+instead of being misclassified as workload failure.
 
 Manual attention to Tower is acceptable for this development qualification,
 but it is not the final operator experience. Owner-present signing that cannot

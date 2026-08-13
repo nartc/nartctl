@@ -1,5 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { BootId, HostId, IncarnationId, Sandbox, SandboxId, Timestamp } from "@nartctl/domain";
+import {
+	BootId,
+	HostId,
+	IncarnationId,
+	PlacementAttempt,
+	Sandbox,
+	SandboxId,
+	Timestamp,
+} from "@nartctl/domain";
 import { ObservedSandboxInventory } from "@nartctl/protocol";
 import { Effect, Schema } from "effect";
 
@@ -95,6 +103,7 @@ describe("Sandbox recovery planning", () => {
 					desired(sandboxIds.missingObservation, "running"),
 					desired(sandboxIds.missingRecovery, "running"),
 				],
+				[],
 				[
 					runningInventory(sandboxIds.adopt),
 					stoppedInventory(sandboxIds.coldBoot),
@@ -150,6 +159,7 @@ describe("Sandbox recovery planning", () => {
 				incarnationId,
 				[sandbox, sandbox],
 				[],
+				[],
 				plannedAt,
 			).pipe(Effect.flip);
 			assert.strictEqual(duplicate._tag, "SandboxRecoveryPlanningError");
@@ -167,6 +177,7 @@ describe("Sandbox recovery planning", () => {
 					),
 				],
 				[],
+				[],
 				plannedAt,
 			).pipe(Effect.flip);
 			assert.strictEqual(wrongHost._tag, "SandboxRecoveryPlanningError");
@@ -182,6 +193,7 @@ describe("Sandbox recovery planning", () => {
 				bootId,
 				incarnationId,
 				[desired(id, "running")],
+				[],
 				[
 					decodeInventory({
 						sandboxId: id,
@@ -204,6 +216,40 @@ describe("Sandbox recovery planning", () => {
 			assert.strictEqual(plans[0]?.disposition, "blocked");
 			assert.strictEqual(plans[0]?.condition, "needs-guest-upgrade");
 			assert.match(plans[0]?.reason ?? "", /Retry fresh, Retain, or Discard/);
+		}),
+	);
+
+	it.effect("does not cold boot a retained Sandbox whose placement attempt is terminal", () =>
+		Effect.gen(function* () {
+			const id = sandboxId("40000000-0000-4000-8000-000000000001");
+			const currentAttemptId = "40000000-0000-4000-8000-000000000002";
+			const sandbox = decodeSandbox({
+				...desired(id, "running"),
+				currentAttemptId,
+			});
+			const attempt = Schema.decodeUnknownSync(PlacementAttempt)({
+				id: currentAttemptId,
+				agentRunId: "40000000-0000-4000-8000-000000000003",
+				hostId,
+				sandboxId: id,
+				startedAt: "2026-08-07T13:00:00Z",
+				endedAt: "2026-08-07T13:01:00Z",
+				state: "succeeded",
+				epochIds: [],
+			});
+			const plans = yield* planSandboxRecovery(
+				hostId,
+				bootId,
+				incarnationId,
+				[sandbox],
+				[attempt],
+				[stoppedInventory(id)],
+				plannedAt,
+			);
+			assert.strictEqual(plans.length, 1);
+			assert.strictEqual(plans[0]?.disposition, "blocked");
+			assert.match(plans[0]?.reason ?? "", /terminal placement attempt/);
+			assert.notStrictEqual(plans[0]?.disposition, "cold-boot-disk");
 		}),
 	);
 });

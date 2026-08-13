@@ -265,6 +265,7 @@ layer(testLayer)("Controller user API", (it) => {
 				incarnationId,
 				HostRestartEvidence.make({ classification: "unknown" }),
 				[],
+				[],
 				[
 					Schema.decodeUnknownSync(ObservedSandboxInventory)({
 						sandboxId: "73737373-7373-4373-8373-737373737373",
@@ -371,6 +372,7 @@ layer(testLayer)("Controller user API", (it) => {
 				hostBootId,
 				incarnationId,
 				HostRestartEvidence.make({ classification: "unknown" }),
+				[],
 				[],
 				[],
 				now,

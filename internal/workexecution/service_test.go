@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -29,11 +30,15 @@ const (
 
 type fixedImageResolver struct {
 	path  string
+	err   error
 	calls int
 }
 
 func (resolver *fixedImageResolver) Resolve(protocol.WorkOrderLaunchIntent, InstalledIdentity) (string, error) {
 	resolver.calls++
+	if resolver.err != nil {
+		return "", resolver.err
+	}
 	return resolver.path, nil
 }
 
@@ -251,6 +256,88 @@ func TestServiceDurablyAcceptsBeforeLaunchAndReplaysTerminalResult(t *testing.T)
 	}
 	if len(destroyed) != 0 || runtime.creates != 1 || listeners.listens != 1 || images.calls != 1 {
 		t.Fatalf("destroyed Sandbox launch was recreated: %+v", destroyed)
+	}
+}
+
+func TestServiceDurablyRejectsMismatchedBaseImageWithoutLaunching(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	kernelPath := filepath.Join(root, "vmlinux")
+	if err := os.WriteFile(kernelPath, []byte("kernel"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := host.NewCapacityLedger(host.CapacityConfig{
+		MaxVMs: 3, MaxImageBuilders: 1, MaxAllocatedVCPUs: 6, MaxAllocatedMemoryMiB: 10240,
+		MaxAllocatedDiskGiB: 128, MaxPerVMVCPUs: 4, MaxPerVMMemoryMiB: 8192,
+		MaxPerVMDiskGiB: 64, DefaultVCPUs: 2, DefaultMemoryMiB: 3072, DefaultDiskGiB: 32,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := &fixedImageResolver{err: baseImageLaunchRejection{detail: "base-image manifest does not match the WorkOrder launch identity"}}
+	runtime := &acceptanceCheckingRuntime{dataDirectory: root}
+	listeners := &workGuestListenerFactory{}
+	intent, desired := workDesiredFixture("/workspace")
+	service := Service{
+		HostID: workHostID, DataDirectory: root, KernelImagePath: kernelPath,
+		Platform:  "linux-amd64-firecracker-v1",
+		Installed: InstalledIdentity{Version: "v0.13.1", Commit: strings.Repeat("a", 40), ProtocolVersion: protocol.Version},
+		Capacity:  ledger, Images: images, Disks: sparseWorkDisk{}, Runtime: runtime,
+		Guests: listeners, GuestSessions: workrecovery.NewGuestSessionRegistry(),
+		Store: workrecovery.FileAcceptanceStore{DataDirectory: root, HostID: workHostID},
+		Now:   func() time.Time { return time.Date(2026, 8, 12, 21, 0, 0, 0, time.UTC) },
+	}
+
+	observed, err := service.Reconcile(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 1 || observed[0].Status != "failed" ||
+		!strings.Contains(observed[0].Detail, "base-image manifest does not match") ||
+		observed[0].GuestBootID != nil || observed[0].Command != nil {
+		t.Fatalf("unexpected rejected WorkOrder observation: %+v", observed)
+	}
+	accepted, err := service.Store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 1 || accepted[0].Attempt.State != "failed" ||
+		accepted[0].Sandbox.ObservedLifecycle != "failed" || accepted[0].Epochs[0].State != "failed" ||
+		accepted[0].Attempt.EndedAt == nil || accepted[0].Epochs[0].EndedAt == nil {
+		t.Fatalf("rejected WorkOrder ownership is not terminal: %+v", accepted)
+	}
+	if usage := ledger.Snapshot(); usage.ActiveVMs != 0 || usage.AllocatedVCPUs != 0 || usage.AllocatedMemoryMiB != 0 {
+		t.Fatalf("rejected WorkOrder reserved capacity: %+v", usage)
+	}
+	if runtime.creates != 0 || listeners.listens != 0 || images.calls != 1 {
+		t.Fatalf("rejected WorkOrder reached launch dependencies: runtime=%d listeners=%d images=%d", runtime.creates, listeners.listens, images.calls)
+	}
+	sandboxDirectory := filepath.Join(root, "sandboxes", string(intent.SandboxID))
+	for _, path := range []string{
+		filepath.Join(sandboxDirectory, workrecovery.AcceptanceFileName),
+		filepath.Join(sandboxDirectory, resultFileName),
+	} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("durable rejection file %s is invalid: info=%v err=%v", path, info, err)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(sandboxDirectory, sandboxrecovery.FileName),
+		filepath.Join(sandboxDirectory, "disk.raw"),
+	} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected WorkOrder published launch artifact %s: %v", path, err)
+		}
+	}
+
+	replayed, err := service.Reconcile(context.Background(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(replayed, observed) || runtime.creates != 0 || listeners.listens != 0 || images.calls != 1 {
+		t.Fatalf("rejected WorkOrder result was not replayed exactly: %+v", replayed)
 	}
 }
 
