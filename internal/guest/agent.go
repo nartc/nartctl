@@ -26,8 +26,9 @@ import (
 const commandOutputChunkBytes = 64 * 1024
 
 type Agent struct {
-	Hello         protocol.GuestHello
-	RootDirectory string
+	Hello             protocol.GuestHello
+	RootDirectory     string
+	SSHKnownHostsPath string
 }
 
 func (agent Agent) Serve(ctx context.Context, connection io.ReadWriteCloser) error {
@@ -171,6 +172,14 @@ func (agent Agent) runCommand(
 		}
 		defer agentServer.Close()
 		environment["SSH_AUTH_SOCK"] = agentSocketPath
+		knownHostsPath := agent.SSHKnownHostsPath
+		if knownHostsPath == "" {
+			knownHostsPath = "/etc/ssh/ssh_known_hosts"
+		}
+		if !filepath.IsAbs(knownHostsPath) || filepath.Clean(knownHostsPath) != knownHostsPath || strings.ContainsAny(knownHostsPath, " \t\r\n") {
+			return protocol.GuestCommandResult{}, errors.New("Guest SSH known_hosts path must be absolute, clean, and contain no whitespace")
+		}
+		environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=" + knownHostsPath + " -o GlobalKnownHostsFile=/dev/null"
 	}
 	command.Env = mergedEnvironment(environment)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

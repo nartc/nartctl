@@ -910,9 +910,10 @@ the dialer receives only a numeric endpoint. Unit tests cover Host/control,
 metadata, loopback, link-local, multicast, RFC 1918, ULA, Tailscale, live
 Host/on-link/gateway, peer-Guest, public-hairpin alias, and Template-denied
 destinations, including IPv4-mapped IPv6 and mixed safe/unsafe DNS answers.
-This package is not by itself a qualified Guest network: Firecracker TAP,
-nftables/firewalld, DNS, pinned `known_hosts`, and the live isolation matrix
-remain required before the Host reports `privateNetworkIsolation: ready`.
+This package is complemented by the native Linux backend below, but neither
+unit-tested layer is by itself a qualified Guest network. The live positive and
+negative isolation matrix remains required before the Host reports
+`privateNetworkIsolation: ready`.
 
 The Firecracker package now defines an optional injected `NetworkManager` and a
 deterministic platform-v1 identity derived from the Sandbox UUID. Its Host and
@@ -922,18 +923,30 @@ Guest MAC is locally administered and unicast. With a manager injected, setup
 precedes the VMM, the Firecracker Unix API receives the NIC before
 `InstanceStart`, static IPv4 configuration is appended to the kernel command
 line, failure unwinds network state, cold boot reapplies it, and destroy cleans
-it. `cmd/nartctl-host` deliberately does not inject an implementation yet, so
-this is a tested lifecycle/ABI seam rather than a production networking claim.
+it. `cmd/nartctl-host` deliberately does not inject the client yet, so this is
+a tested lifecycle/ABI seam rather than a production networking claim.
 The least-privilege execution boundary is a second mode of the exact installed
 Go binary, supervised as `nartctl-network-helper.service`. Only this process
 receives `CAP_NET_ADMIN` and `/dev/net/tun`; the main Host talks to its mode-0600
 Unix socket as the same `nartctl` account. The closed 8 KiB JSON protocol names
 only a random Sandbox UUID and one of `probe`, `setup`, or `cleanup`; the helper
 derives the TAP/IP/MAC identity itself and has no arbitrary command or address
-surface. The initial backend rejects all operations. Linux TAP plus
-nftables/firewalld behavior, DNS and pinned-host-key delivery, collision
-enforcement, production wiring, and the live matrix remain the qualification
-work.
+surface. The Linux backend rejects any preexisting TAP whose type or ownership
+alias is wrong and any Host address collision before mutation. It owns one TAP,
+one atomic per-Sandbox nftables filter table, and one NAT table. Guest input to
+the physical Host is dropped; IPv6 and special-use, metadata, RFC 1918,
+Tailscale, peer-Guest, live Host-interface, on-link, and gateway IPv4
+destinations are dropped; only remaining IPv4 forwarding is masqueraded.
+Partial setup rolls back and cleanup refuses to touch an unowned link.
+
+Static Guest boot arguments install public DNS resolvers and GitHub's published
+Ed25519 host key before command service begins. Commands that request the
+subject-scoped SSH-agent relay receive a forced OpenSSH command with batch mode,
+strict host-key checking, the pinned system file, and no user/global fallback.
+This GitHub-specific platform-v1 pin enables the first end-to-end Git proof; it
+does not replace the architecture's general Template-owned `known_hosts`
+contract. Production Host/helper dependency wiring, readiness evidence, and
+the live matrix remain the qualification work.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are

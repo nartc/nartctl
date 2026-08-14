@@ -85,6 +85,9 @@ func runServe(arguments []string) error {
 	if err != nil {
 		return err
 	}
+	if err := guest.ConfigureNetworkBootstrap("/", parameters); err != nil {
+		return err
+	}
 	bootID, err := guest.LoadBootID(*bootIDPath)
 	if err != nil {
 		return fmt.Errorf("read Guest boot ID: %w", err)

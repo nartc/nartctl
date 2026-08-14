@@ -85,9 +85,13 @@ func runNetworkHelper(arguments []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	backend := networkhelper.NewLinuxBackend()
+	if err := backend.Initialize(ctx); err != nil {
+		return fmt.Errorf("initialize native network backend: %w", err)
+	}
 	return (networkhelper.Server{
 		SocketPath: *socketPath,
-		Backend:    networkhelper.DisabledBackend{},
+		Backend:    backend,
 		Logger:     slog.Default(),
 	}).Serve(ctx)
 }

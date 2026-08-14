@@ -43,8 +43,11 @@ func TestNetworkBootArgsConfiguresStaticGuestRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if arguments != "ip=198.19.216.138::198.19.216.137:255.255.255.252:nartctl:eth0:off" {
+	if !strings.Contains(arguments, "ip=198.19.216.138::198.19.216.137:255.255.255.252:nartctl:eth0:off") {
 		t.Fatalf("network boot arguments = %q", arguments)
+	}
+	if !strings.Contains(arguments, "nartctl.dns_servers=1.1.1.1,1.0.0.1") || !strings.Contains(arguments, "nartctl.ssh_known_hosts=") {
+		t.Fatalf("network boot arguments omit DNS or pinned known_hosts: %q", arguments)
 	}
 }
 

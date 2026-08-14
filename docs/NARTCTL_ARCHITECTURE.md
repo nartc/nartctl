@@ -2937,9 +2937,9 @@ rejects the complete destination set in the NetworkBackend contract. Its TCP
 dial boundary resolves each hostname at connection time, authorizes every DNS
 answer before opening a socket, and passes only an exact numeric endpoint to
 the underlying dialer. This closes the policy and DNS-rebinding seam in normal
-tests. It does not add a Firecracker NIC, TAP, nftables state, DNS service, or
-private-Git path, so `privateNetworkIsolation` remains `unproven` until the
-native backend and live negative/positive matrix pass.
+tests. The native implementation described below now realizes the TAP and
+packet boundary, but `privateNetworkIsolation` remains `unproven` until
+production wiring and the live negative/positive matrix pass.
 
 The Firecracker runtime now also has the compatibility-safe activation seam
 for that future native backend. For a Sandbox UUID it deterministically derives
@@ -2949,18 +2949,32 @@ sets up that identity before starting the VMM, passes the TAP and MAC to the
 Firecracker API before `InstanceStart`, and appends the matching static Guest
 IPv4 kernel configuration. Failed launches clean up partially established Host
 state; cold boot reapplies the same identity idempotently; destroy removes it.
-The production Host does not inject a manager yet. No TAP, forwarding, DNS, or
-nftables/firewalld rules are therefore changed by this slice, and
-`privateNetworkIsolation` remains `unproven`. The narrow privilege boundary now
-exists as a separate `nartctl-host network-helper` service mode. Its mode-0600
+The production Host does not inject a manager yet, so normal WorkOrders do not
+change TAP or nftables state and `privateNetworkIsolation` remains `unproven`.
+The narrow privilege boundary exists as a separate `nartctl-host
+network-helper` service mode. Its mode-0600
 Unix socket accepts only a closed, bounded `probe`, `setup`, or `cleanup`
 request naming a random Sandbox UUID; both sides independently derive the
 platform network identity. The supervised helper process alone receives
 `CAP_NET_ADMIN` and `/dev/net/tun`, while the main Host remains unprivileged.
-Its first backend deliberately rejects every operation. The next increment
-must replace that fail-closed backend with Linux TAP and nftables lifecycle,
-reject any live identity collision before mutation, and then pass the
-documented live isolation matrix before production wiring is enabled.
+Its Linux backend enables forwarding at helper startup, validates all live link
+and address facts before mutation, and accepts an existing TAP only when its
+type and `nartctl:<Sandbox UUID>` ownership alias match. Setup creates the TAP,
+assigns the deterministic Host `/30`, and atomically replaces per-Sandbox
+nftables filter and NAT tables. The rules drop Guest access to the physical
+Host, all IPv6, special-use/metadata/private/Tailscale/peer ranges, and the live
+Host's addresses, on-link prefixes, and gateways before accepting and
+masquerading remaining IPv4 egress. Failure rolls back a newly created TAP;
+cleanup is idempotent and refuses to mutate a link it cannot prove it owns.
+
+The matching Guest boot contract atomically publishes public resolvers and the
+GitHub-published Ed25519 host key. A relay-enabled command force-selects batch
+OpenSSH, strict host-key checking, that pinned file, and no ambient fallback.
+This is a deliberately narrow GitHub platform-v1 bootstrap, not the final
+Template-provided allowed-host/`known_hosts` model. The next increment wires the
+unprivileged Host client to this helper, exposes readiness and operator status,
+bumps the Guest protocol, and runs the documented live isolation matrix before
+any `privateNetworkIsolation: ready` claim.
 
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then

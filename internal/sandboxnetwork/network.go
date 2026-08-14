@@ -4,6 +4,7 @@ package sandboxnetwork
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -16,7 +17,14 @@ const (
 	PrefixLength = 30
 	slotCount    = 1 << 15
 	InterfaceID  = "eth0"
+
+	// GitHubSSHKnownHost is the GitHub-published Ed25519 host key used by the
+	// first platform-v1 Git transport qualification. General Template-owned
+	// known_hosts data remains a later control-plane capability.
+	GitHubSSHKnownHost = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 )
+
+var defaultDNSServers = []string{"1.1.1.1", "1.0.0.1"}
 
 var (
 	networkBase      = netip.MustParseAddr("198.18.0.0")
@@ -68,11 +76,18 @@ func KernelBootArgs(config Config) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf(
-		"ip=%s::%s:255.255.255.252:nartctl:%s:off",
+		"ip=%s::%s:255.255.255.252:nartctl:%s:off nartctl.dns_servers=%s nartctl.ssh_known_hosts=%s",
 		config.GuestAddress,
 		config.HostAddress,
 		config.InterfaceID,
+		strings.Join(defaultDNSServers, ","),
+		base64.RawURLEncoding.EncodeToString([]byte(GitHubSSHKnownHost+"\n")),
 	), nil
+}
+
+// DefaultDNSServers returns a copy of the platform-v1 public resolver set.
+func DefaultDNSServers() []string {
+	return append([]string(nil), defaultDNSServers...)
 }
 
 // Validate rejects identities outside the exact platform-v1 shape.
