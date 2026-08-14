@@ -21,12 +21,14 @@ type UnixAPIClient struct {
 	Transport http.RoundTripper
 }
 
+type apiRequest struct {
+	method string
+	path   string
+	body   any
+}
+
 func (api UnixAPIClient) ConfigureAndStart(ctx context.Context, config BootConfiguration) error {
-	requests := []struct {
-		method string
-		path   string
-		body   any
-	}{
+	requests := []apiRequest{
 		{
 			method: http.MethodPut,
 			path:   "/machine-config",
@@ -54,7 +56,23 @@ func (api UnixAPIClient) ConfigureAndStart(ctx context.Context, config BootConfi
 				"is_read_only":   false,
 			},
 		},
-		{
+	}
+	if config.Network != nil {
+		if err := validateNetworkConfig(*config.Network); err != nil {
+			return err
+		}
+		requests = append(requests, apiRequest{
+			method: http.MethodPut,
+			path:   "/network-interfaces/" + config.Network.InterfaceID,
+			body: map[string]any{
+				"iface_id":      config.Network.InterfaceID,
+				"guest_mac":     config.Network.GuestMAC,
+				"host_dev_name": config.Network.TAPName,
+			},
+		})
+	}
+	requests = append(requests,
+		apiRequest{
 			method: http.MethodPut,
 			path:   "/vsock",
 			body: map[string]any{
@@ -63,14 +81,14 @@ func (api UnixAPIClient) ConfigureAndStart(ctx context.Context, config BootConfi
 				"vsock_id":  "guest-agent",
 			},
 		},
-		{
+		apiRequest{
 			method: http.MethodPut,
 			path:   "/actions",
 			body: map[string]any{
 				"action_type": "InstanceStart",
 			},
 		},
-	}
+	)
 
 	transport := clientTransport(config.APISocketPath)
 	if api.Transport != nil {

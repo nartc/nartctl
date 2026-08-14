@@ -48,6 +48,7 @@ type BootConfiguration struct {
 	VCPUCount     int
 	MemoryMiB     int
 	GuestCID      uint32
+	Network       *NetworkConfig
 }
 
 type APIClient interface {
@@ -65,6 +66,7 @@ type Options struct {
 	Processes       ProcessManager
 	API             APIClient
 	Sockets         SocketWaiter
+	Network         NetworkManager
 }
 
 type Runtime struct {
@@ -74,6 +76,7 @@ type Runtime struct {
 	processes       ProcessManager
 	api             APIClient
 	sockets         SocketWaiter
+	network         NetworkManager
 }
 
 type persistedState struct {
@@ -166,6 +169,7 @@ func New(options Options) (*Runtime, error) {
 		processes:       options.Processes,
 		api:             options.API,
 		sockets:         options.Sockets,
+		network:         options.Network,
 	}, nil
 }
 
@@ -261,6 +265,15 @@ func (runtime *Runtime) Destroy(ctx context.Context, sandboxID string) error {
 			}
 		}
 	}
+	if runtime.network != nil {
+		network, networkErr := NetworkForSandbox(sandboxID)
+		if networkErr != nil {
+			return networkErr
+		}
+		if cleanupErr := runtime.network.Cleanup(ctx, network); cleanupErr != nil {
+			return fmt.Errorf("cleanup Firecracker network: %w", cleanupErr)
+		}
+	}
 	paths := runtime.paths(sandboxID)
 	if removeErr := os.RemoveAll(paths.dir); removeErr != nil {
 		return fmt.Errorf("remove Firecracker runtime state: %w", removeErr)
@@ -285,6 +298,34 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 	if err := os.Remove(paths.vsock); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return runner.Observation{}, fmt.Errorf("remove stale Firecracker vsock path: %w", err)
 	}
+
+	var network *NetworkConfig
+	bootArgs := spec.BootArgs
+	if runtime.network != nil {
+		derived, err := NetworkForSandbox(spec.ID)
+		if err != nil {
+			return runner.Observation{}, err
+		}
+		if err := runtime.network.Setup(ctx, derived); err != nil {
+			return runner.Observation{}, fmt.Errorf(
+				"setup Firecracker network: %w",
+				errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), derived)),
+			)
+		}
+		network = &derived
+		networkArgs, err := networkBootArgs(derived)
+		if err != nil {
+			return runner.Observation{}, errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), derived))
+		}
+		bootArgs += " " + networkArgs
+	}
+	networkReady := network != nil
+	defer func() {
+		if returnErr == nil || !networkReady {
+			return
+		}
+		returnErr = errors.Join(returnErr, runtime.network.Cleanup(context.WithoutCancel(ctx), *network))
+	}()
 
 	identity, err := runtime.processes.Start(ctx, ProcessStart{
 		SandboxID:     spec.ID,
@@ -323,10 +364,11 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 		KernelPath:    spec.KernelImagePath,
 		DiskPath:      spec.DiskPath,
 		VsockPath:     paths.vsock,
-		BootArgs:      spec.BootArgs,
+		BootArgs:      bootArgs,
 		VCPUCount:     spec.VCPUCount,
 		MemoryMiB:     spec.MemoryMiB,
 		GuestCID:      spec.GuestCID,
+		Network:       network,
 	}); err != nil {
 		return runner.Observation{}, fmt.Errorf("configure Firecracker VM: %w", err)
 	}
@@ -335,6 +377,7 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 		return runner.Observation{}, err
 	}
 	started = false
+	networkReady = false
 	process := identity
 	return runner.Observation{SandboxID: spec.ID, State: runner.RuntimeRunning, Process: &process, Reason: reason}, nil
 }

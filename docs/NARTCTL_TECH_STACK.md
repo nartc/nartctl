@@ -914,6 +914,20 @@ This package is not by itself a qualified Guest network: Firecracker TAP,
 nftables/firewalld, DNS, pinned `known_hosts`, and the live isolation matrix
 remain required before the Host reports `privateNetworkIsolation: ready`.
 
+The Firecracker package now defines an optional injected `NetworkManager` and a
+deterministic platform-v1 identity derived from the Sandbox UUID. Its Host and
+Guest addresses occupy a `/30` in the IANA benchmarking range
+`198.18.0.0/15`; its TAP name fits Linux's 15-byte interface-name limit; and its
+Guest MAC is locally administered and unicast. With a manager injected, setup
+precedes the VMM, the Firecracker Unix API receives the NIC before
+`InstanceStart`, static IPv4 configuration is appended to the kernel command
+line, failure unwinds network state, cold boot reapplies it, and destroy cleans
+it. `cmd/nartctl-host` deliberately does not inject an implementation yet, so
+this is a tested lifecycle/ABI seam rather than a production networking claim.
+The Linux TAP plus nftables/firewalld manager, its least-privilege execution
+boundary, DNS and pinned-host-key path, collision enforcement, and live matrix
+remain the qualification work.
+
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
 immutable; exact writes are idempotent; changed content must advance the

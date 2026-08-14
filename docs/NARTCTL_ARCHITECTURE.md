@@ -2941,6 +2941,21 @@ tests. It does not add a Firecracker NIC, TAP, nftables state, DNS service, or
 private-Git path, so `privateNetworkIsolation` remains `unproven` until the
 native backend and live negative/positive matrix pass.
 
+The Firecracker runtime now also has the compatibility-safe activation seam
+for that future native backend. For a Sandbox UUID it deterministically derives
+one platform-v1 TAP name, locally administered Guest MAC, and Host/Guest `/30`
+inside `198.18.0.0/15`. When an injected network manager is present, the runtime
+sets up that identity before starting the VMM, passes the TAP and MAC to the
+Firecracker API before `InstanceStart`, and appends the matching static Guest
+IPv4 kernel configuration. Failed launches clean up partially established Host
+state; cold boot reapplies the same identity idempotently; destroy removes it.
+The production Host does not inject a manager yet. No TAP, forwarding, DNS, or
+nftables/firewalld rules are therefore changed by this slice, and
+`privateNetworkIsolation` remains `unproven`. The next native-network increment
+must implement the Linux manager and its narrow privilege boundary, reject any
+live identity collision before mutation, and then pass the documented live
+isolation matrix before production wiring is enabled.
+
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
 accepts only a `GuestHello` whose Sandbox, Guest release, prepared-image

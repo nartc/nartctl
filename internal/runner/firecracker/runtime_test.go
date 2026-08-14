@@ -58,6 +58,23 @@ type fakeAPIClient struct {
 	err            error
 }
 
+type fakeNetworkManager struct {
+	setups       []NetworkConfig
+	cleanups     []NetworkConfig
+	setupError   error
+	cleanupError error
+}
+
+func (manager *fakeNetworkManager) Setup(_ context.Context, network NetworkConfig) error {
+	manager.setups = append(manager.setups, network)
+	return manager.setupError
+}
+
+func (manager *fakeNetworkManager) Cleanup(_ context.Context, network NetworkConfig) error {
+	manager.cleanups = append(manager.cleanups, network)
+	return manager.cleanupError
+}
+
 func (client *fakeAPIClient) ConfigureAndStart(_ context.Context, config BootConfiguration) error {
 	client.configurations = append(client.configurations, config)
 	return client.err
@@ -149,6 +166,128 @@ func TestRuntimeCreatePersistsIdentityAndConfiguresFirecracker(t *testing.T) {
 	}
 	if state.SchemaVersion != 2 || state.BootID != firstHostBootID {
 		t.Fatalf("persisted runtime state = %#v", state)
+	}
+}
+
+func TestRuntimeOwnsNetworkAcrossCreateAndDestroy(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	networkManager := &fakeNetworkManager{}
+	connected, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          firstHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+		Network:         networkManager,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connected.Create(context.Background(), fixture.spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(networkManager.setups) != 1 || len(networkManager.cleanups) != 0 {
+		t.Fatalf("network lifecycle after create: setup=%#v cleanup=%#v", networkManager.setups, networkManager.cleanups)
+	}
+	configuration := fixture.api.configurations[0]
+	if configuration.Network == nil || *configuration.Network != networkManager.setups[0] {
+		t.Fatalf("Firecracker configuration network = %#v, setup = %#v", configuration.Network, networkManager.setups)
+	}
+	if !strings.Contains(configuration.BootArgs, "ip="+configuration.Network.GuestAddress.String()+"::"+configuration.Network.HostAddress.String()) {
+		t.Fatalf("Firecracker boot arguments omit network identity: %q", configuration.BootArgs)
+	}
+	if err := connected.Destroy(context.Background(), fixture.spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(networkManager.cleanups) != 1 || networkManager.cleanups[0] != networkManager.setups[0] {
+		t.Fatalf("network cleanup = %#v, setup = %#v", networkManager.cleanups, networkManager.setups)
+	}
+}
+
+func TestRuntimeReappliesStableNetworkIdentityOnColdBoot(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	networkManager := &fakeNetworkManager{}
+	connected, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          firstHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+		Network:         networkManager,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := connected.Create(context.Background(), fixture.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.processes.statuses[created.Process.PID] = ProcessAbsent
+	if _, err := connected.ColdBoot(context.Background(), fixture.spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(networkManager.setups) != 2 || networkManager.setups[0] != networkManager.setups[1] {
+		t.Fatalf("cold-boot network setups = %#v", networkManager.setups)
+	}
+	if len(networkManager.cleanups) != 0 {
+		t.Fatalf("cold boot unexpectedly removed retained network: %#v", networkManager.cleanups)
+	}
+}
+
+func TestRuntimeCleansNetworkAfterConfigurationFailure(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	fixture.api.err = errors.New("rejected configuration")
+	networkManager := &fakeNetworkManager{}
+	connected, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          firstHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+		Network:         networkManager,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connected.Create(context.Background(), fixture.spec); err == nil {
+		t.Fatal("Firecracker configuration failure was accepted")
+	}
+	if len(networkManager.setups) != 1 || len(networkManager.cleanups) != 1 || networkManager.cleanups[0] != networkManager.setups[0] {
+		t.Fatalf("network failure cleanup: setup=%#v cleanup=%#v", networkManager.setups, networkManager.cleanups)
+	}
+}
+
+func TestRuntimeAttemptsCleanupAfterPartialNetworkSetup(t *testing.T) {
+	t.Parallel()
+
+	fixture := newRuntimeFixture(t)
+	networkManager := &fakeNetworkManager{setupError: errors.New("partial setup")}
+	connected, err := New(Options{
+		FirecrackerPath: fixture.runtime.firecrackerPath,
+		StateDir:        fixture.runtime.stateDir,
+		BootID:          firstHostBootID,
+		Processes:       fixture.processes,
+		API:             fixture.api,
+		Sockets:         immediateSocketWaiter{},
+		Network:         networkManager,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connected.Create(context.Background(), fixture.spec); err == nil {
+		t.Fatal("network setup failure was accepted")
+	}
+	if len(networkManager.cleanups) != 1 || len(fixture.processes.starts) != 0 {
+		t.Fatalf("partial setup cleanup=%#v process starts=%#v", networkManager.cleanups, fixture.processes.starts)
 	}
 }
 
