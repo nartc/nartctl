@@ -2951,10 +2951,16 @@ IPv4 kernel configuration. Failed launches clean up partially established Host
 state; cold boot reapplies the same identity idempotently; destroy removes it.
 The production Host does not inject a manager yet. No TAP, forwarding, DNS, or
 nftables/firewalld rules are therefore changed by this slice, and
-`privateNetworkIsolation` remains `unproven`. The next native-network increment
-must implement the Linux manager and its narrow privilege boundary, reject any
-live identity collision before mutation, and then pass the documented live
-isolation matrix before production wiring is enabled.
+`privateNetworkIsolation` remains `unproven`. The narrow privilege boundary now
+exists as a separate `nartctl-host network-helper` service mode. Its mode-0600
+Unix socket accepts only a closed, bounded `probe`, `setup`, or `cleanup`
+request naming a random Sandbox UUID; both sides independently derive the
+platform network identity. The supervised helper process alone receives
+`CAP_NET_ADMIN` and `/dev/net/tun`, while the main Host remains unprivileged.
+Its first backend deliberately rejects every operation. The next increment
+must replace that fail-closed backend with Linux TAP and nftables lifecycle,
+reject any live identity collision before mutation, and then pass the
+documented live isolation matrix before production wiring is enabled.
 
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then

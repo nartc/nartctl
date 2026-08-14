@@ -30,6 +30,15 @@ func TestOwnerAgentBridgeRejectsPositionalArguments(t *testing.T) {
 	}
 }
 
+func TestNetworkHelperRejectsPositionalArguments(t *testing.T) {
+	t.Parallel()
+
+	err := runNetworkHelper([]string{"unexpected"})
+	if err == nil || !strings.Contains(err.Error(), "accepts no positional arguments") {
+		t.Fatalf("unexpected positional network-helper result: %v", err)
+	}
+}
+
 func TestInspectStartupReadinessRetriesUntilRequiredDependenciesRecover(t *testing.T) {
 	t.Parallel()
 

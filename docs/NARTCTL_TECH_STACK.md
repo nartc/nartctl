@@ -924,9 +924,16 @@ precedes the VMM, the Firecracker Unix API receives the NIC before
 line, failure unwinds network state, cold boot reapplies it, and destroy cleans
 it. `cmd/nartctl-host` deliberately does not inject an implementation yet, so
 this is a tested lifecycle/ABI seam rather than a production networking claim.
-The Linux TAP plus nftables/firewalld manager, its least-privilege execution
-boundary, DNS and pinned-host-key path, collision enforcement, and live matrix
-remain the qualification work.
+The least-privilege execution boundary is a second mode of the exact installed
+Go binary, supervised as `nartctl-network-helper.service`. Only this process
+receives `CAP_NET_ADMIN` and `/dev/net/tun`; the main Host talks to its mode-0600
+Unix socket as the same `nartctl` account. The closed 8 KiB JSON protocol names
+only a random Sandbox UUID and one of `probe`, `setup`, or `cleanup`; the helper
+derives the TAP/IP/MAC identity itself and has no arbitrary command or address
+surface. The initial backend rejects all operations. Linux TAP plus
+nftables/firewalld behavior, DNS and pinned-host-key delivery, collision
+enforcement, production wiring, and the live matrix remain the qualification
+work.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are

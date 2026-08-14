@@ -1,0 +1,35 @@
+[Unit]
+Description=nartctl privileged Sandbox network helper
+Before=nartctl-host.service
+PartOf=nartctl-host.service
+
+[Service]
+Type=simple
+User=nartctl
+Group=nartctl
+ExecStart=/opt/nartctl/current/nartctl-host network-helper
+Restart=on-failure
+RestartSec=5s
+RuntimeDirectory=nartctl-network
+RuntimeDirectoryMode=0700
+UMask=0077
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/nartctl-network
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=false
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+
+[Install]
+WantedBy=multi-user.target

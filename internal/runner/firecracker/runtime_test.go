@@ -65,12 +65,12 @@ type fakeNetworkManager struct {
 	cleanupError error
 }
 
-func (manager *fakeNetworkManager) Setup(_ context.Context, network NetworkConfig) error {
+func (manager *fakeNetworkManager) Setup(_ context.Context, _ string, network NetworkConfig) error {
 	manager.setups = append(manager.setups, network)
 	return manager.setupError
 }
 
-func (manager *fakeNetworkManager) Cleanup(_ context.Context, network NetworkConfig) error {
+func (manager *fakeNetworkManager) Cleanup(_ context.Context, _ string, network NetworkConfig) error {
 	manager.cleanups = append(manager.cleanups, network)
 	return manager.cleanupError
 }

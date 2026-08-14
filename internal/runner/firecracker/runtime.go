@@ -270,7 +270,7 @@ func (runtime *Runtime) Destroy(ctx context.Context, sandboxID string) error {
 		if networkErr != nil {
 			return networkErr
 		}
-		if cleanupErr := runtime.network.Cleanup(ctx, network); cleanupErr != nil {
+		if cleanupErr := runtime.network.Cleanup(ctx, sandboxID, network); cleanupErr != nil {
 			return fmt.Errorf("cleanup Firecracker network: %w", cleanupErr)
 		}
 	}
@@ -306,16 +306,16 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 		if err != nil {
 			return runner.Observation{}, err
 		}
-		if err := runtime.network.Setup(ctx, derived); err != nil {
+		if err := runtime.network.Setup(ctx, spec.ID, derived); err != nil {
 			return runner.Observation{}, fmt.Errorf(
 				"setup Firecracker network: %w",
-				errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), derived)),
+				errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), spec.ID, derived)),
 			)
 		}
 		network = &derived
 		networkArgs, err := networkBootArgs(derived)
 		if err != nil {
-			return runner.Observation{}, errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), derived))
+			return runner.Observation{}, errors.Join(err, runtime.network.Cleanup(context.WithoutCancel(ctx), spec.ID, derived))
 		}
 		bootArgs += " " + networkArgs
 	}
@@ -324,7 +324,7 @@ func (runtime *Runtime) start(ctx context.Context, spec runner.SandboxSpec, reas
 		if returnErr == nil || !networkReady {
 			return
 		}
-		returnErr = errors.Join(returnErr, runtime.network.Cleanup(context.WithoutCancel(ctx), *network))
+		returnErr = errors.Join(returnErr, runtime.network.Cleanup(context.WithoutCancel(ctx), spec.ID, *network))
 	}()
 
 	identity, err := runtime.processes.Start(ctx, ProcessStart{
