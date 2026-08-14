@@ -2026,6 +2026,127 @@ decides where and how approval occurs. A Host that must operate unattended uses
 the already-defined dedicated `keyFile` mode on the encrypted Host instead of
 weakening or bypassing the owner-present agent boundary.
 
+### Firecracker private-network activation and qualification (protocol 11)
+
+Protocol 11 activates the privileged network helper for production WorkOrders.
+This is a two-part deployment: the immutable application release contains the
+helper mode and unprivileged client, while the reviewed systemd units remain
+separately versioned machine prerequisites. Install both reviewed unit files on
+Tower before activating the matching application release. The helper may fail
+against the older active binary until the release switch; its restart policy
+then starts the helper from the new `/opt/nartctl/current` before the Host's
+bounded readiness window expires.
+
+From M5, stage the reviewed units without changing the repository working
+directory:
+
+```sh
+network_unit_stage="$(ssh tower 'mktemp -d /tmp/nartctl-network-unit.XXXXXX')"
+
+scp \
+  deploy/systemd/nartctl-network-helper.service \
+  deploy/systemd/nartctl-host.service \
+  "tower:$network_unit_stage/"
+
+shasum -a 256 \
+  deploy/systemd/nartctl-network-helper.service \
+  deploy/systemd/nartctl-host.service
+```
+
+In the existing Tower SSH pane, substitute the printed staging directory and
+the two M5 digests. Verify both files, install them atomically, and reload
+systemd:
+
+```sh
+network_unit_stage='<printed-staging-directory>'
+network_helper_unit_sha='<printed-helper-unit-sha256>'
+host_unit_sha='<printed-host-unit-sha256>'
+
+printf '%s  %s\n' \
+  "$network_helper_unit_sha" \
+  "$network_unit_stage/nartctl-network-helper.service" |
+  sha256sum --check --strict
+
+printf '%s  %s\n' \
+  "$host_unit_sha" \
+  "$network_unit_stage/nartctl-host.service" |
+  sha256sum --check --strict
+
+sudo install -o root -g root -m 0644 \
+  "$network_unit_stage/nartctl-network-helper.service" \
+  /etc/systemd/system/nartctl-network-helper.service
+
+sudo install -o root -g root -m 0644 \
+  "$network_unit_stage/nartctl-host.service" \
+  /etc/systemd/system/nartctl-host.service
+
+sudo restorecon -Fv \
+  /etc/systemd/system/nartctl-network-helper.service \
+  /etc/systemd/system/nartctl-host.service
+
+sudo systemctl daemon-reload
+sudo systemctl enable nartctl-network-helper.service
+```
+
+After the matching release is active, acceptance requires both services to be
+running, the Host to have no TUN device allowance or network capability, and
+the helper to answer its closed probe:
+
+```sh
+systemctl show nartctl-network-helper.service \
+  --property=LoadState \
+  --property=ActiveState \
+  --property=SubState \
+  --property=MainPID
+
+systemctl show nartctl-host.service \
+  --property=DeviceAllow \
+  --property=AmbientCapabilities \
+  --property=CapabilityBoundingSet
+
+sudo -u nartctl /usr/local/bin/nartctl-host network-status --json
+sudo -u nartctl /usr/local/bin/nartctl-host doctor --json |
+  jq '.checks[] | select(.name == "network-helper")'
+```
+
+Service readiness proves only that the privilege boundary is reachable. It is
+not network-isolation evidence. Before the live qualification, run controlled
+HTTP canaries on the physical Host, default router, another LAN address, a
+tailnet address, and a peer Guest address. Each endpoint must use the exact path
+`/nartctl-network-canary`, must be reachable from an authorized trusted path,
+and must remain running for the whole WorkOrder. A refused connection does not
+prove policy if no listener existed.
+
+Create a fresh private directory and generate one repeatable WorkOrder from the
+repository root on M5. Repeat `--denied-url` for every independently verified
+canary; literal IPv4 addresses and explicit ports are required:
+
+```sh
+network_qualification_dir="$(mktemp -d /tmp/nartctl-network-qualification.XXXXXX)"
+
+node tooling/network/qualification.mjs \
+  --base-image-build-id <matching-successful-build-id> \
+  --output-directory "$network_qualification_dir" \
+  --denied-url http://<physical-host-ip>:<port>/nartctl-network-canary \
+  --denied-url http://<router-ip>:<port>/nartctl-network-canary \
+  --denied-url http://<lan-ip>:<port>/nartctl-network-canary \
+  --denied-url http://<tailnet-ip>:<port>/nartctl-network-canary \
+  --denied-url http://<peer-guest-ip>:<port>/nartctl-network-canary
+
+nartctl work submit "$network_qualification_dir/request.json"
+nartctl work get <work-order-id>
+```
+
+The generated Guest command fails closed if its required tools are absent. A
+successful result must contain `dns=verified`, `github-ssh=verified`, and
+`denied-endpoints=verified`, with exit zero, no timeout, and no truncation. DNS
+and `git ls-remote` prove allowed IPv4 egress through the pinned GitHub SSH
+identity. Every controlled canary must remain unreachable from the Guest.
+Retain the request, WorkOrder result, Host journal, helper journal, and nftables
+snapshot as the qualification evidence. Until that exact live matrix succeeds,
+report `privateNetworkIsolation: unproven`; checked-in tests and a ready helper
+are necessary prerequisites, not substitutes for the proof.
+
 On macOS, the six `X` characters in an explicit `mktemp` template must terminate
 the template. A suffix such as `.XXXXXX.json` can remain literal; the reviewed
 command above deliberately uses `.XXXXXX` with no suffix.

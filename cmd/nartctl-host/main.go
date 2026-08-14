@@ -52,7 +52,7 @@ func main() {
 
 func run(arguments []string) error {
 	if len(arguments) == 0 {
-		return errors.New("usage: nartctl-host <version|serve|status|doctor|inventory|owner-agent-bridge|network-helper>")
+		return errors.New("usage: nartctl-host <version|serve|status|doctor|inventory|owner-agent-bridge|network-helper|network-status>")
 	}
 	switch arguments[0] {
 	case "version":
@@ -69,6 +69,8 @@ func run(arguments []string) error {
 		return runOwnerAgentBridge(arguments[1:])
 	case "network-helper":
 		return runNetworkHelper(arguments[1:])
+	case "network-status":
+		return runNetworkStatus(arguments[1:])
 	default:
 		return fmt.Errorf("unknown nartctl-host command %q", arguments[0])
 	}
@@ -210,6 +212,7 @@ func runServe(arguments []string) error {
 		FirecrackerPath: config.Firecracker.BinaryPath,
 		StateDir:        runtimeStateDirectory,
 		BootID:          bootID,
+		Network:         networkhelper.Client{},
 	})
 	if err != nil {
 		return err
@@ -417,6 +420,36 @@ func runStatus(arguments []string) error {
 		return json.NewEncoder(os.Stdout).Encode(status)
 	}
 	fmt.Printf("%s %s ready=%t pid=%d protocol=%d\n", status.Build.Name, status.Build.Version, status.Ready, status.PID, status.ProtocolVersion)
+	return nil
+}
+
+func runNetworkStatus(arguments []string) error {
+	flags := flag.NewFlagSet("network-status", flag.ContinueOnError)
+	jsonOutput := flags.Bool("json", false, "write stable JSON output")
+	socketPath := flags.String("socket", networkhelper.DefaultSocketPath, "network-helper Unix socket")
+	timeout := flags.Duration("timeout", 5*time.Second, "network-helper probe deadline")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("network-status accepts no positional arguments")
+	}
+	if *timeout <= 0 {
+		return errors.New("network-status timeout must be positive")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	status := networkhelper.InspectStatus(ctx, networkhelper.Client{SocketPath: *socketPath, Timeout: *timeout})
+	if *jsonOutput {
+		if err := json.NewEncoder(os.Stdout).Encode(status); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("network-helper %s %s\n", status.Readiness, status.Detail)
+	}
+	if status.Readiness != "ready" {
+		return errors.New("network-helper is unavailable")
+	}
 	return nil
 }
 

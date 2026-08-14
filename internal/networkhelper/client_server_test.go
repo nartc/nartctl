@@ -122,6 +122,17 @@ func TestDisabledBackendFailsClosed(t *testing.T) {
 	}
 }
 
+func TestInspectStatusProjectsProbeReadiness(t *testing.T) {
+	t.Parallel()
+
+	client, stop := startTestServer(t, &recordingBackend{})
+	defer stop()
+	status := InspectStatus(context.Background(), client)
+	if status.SchemaVersion != StatusSchemaVersion || status.Readiness != "ready" {
+		t.Fatalf("network-helper status = %#v", status)
+	}
+}
+
 func startTestServer(t *testing.T, backend Backend) (Client, func()) {
 	t.Helper()
 	directory, err := os.MkdirTemp("/tmp", "nnh-")

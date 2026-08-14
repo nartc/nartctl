@@ -36,11 +36,12 @@ func NewHello(config Config, inventory Inventory, build BuildInfo, bootID protoc
 			ActiveVMs: 0,
 		},
 		Dependencies: map[string]bool{
-			"docker":        inventory.Dependencies.Docker.Readiness == ReadinessReady,
-			"firecracker":   inventory.Dependencies.Firecracker.Readiness == ReadinessReady,
-			"image-builder": inventory.Dependencies.ImageBuilder.Readiness == ReadinessReady,
-			"jailer":        inventory.Dependencies.Jailer.Readiness == ReadinessReady,
-			"kvm":           inventory.Dependencies.KVM.Readiness == ReadinessReady,
+			"docker":         inventory.Dependencies.Docker.Readiness == ReadinessReady,
+			"firecracker":    inventory.Dependencies.Firecracker.Readiness == ReadinessReady,
+			"image-builder":  inventory.Dependencies.ImageBuilder.Readiness == ReadinessReady,
+			"jailer":         inventory.Dependencies.Jailer.Readiness == ReadinessReady,
+			"kvm":            inventory.Dependencies.KVM.Readiness == ReadinessReady,
+			"network-helper": inventory.Dependencies.NetworkHelper.Readiness == ReadinessReady,
 		},
 		GitSSHIdentity: protocol.GitSSHIdentity{
 			DisplayName:          inventory.GitSSHIdentity.DisplayName,

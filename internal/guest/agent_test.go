@@ -281,7 +281,7 @@ func TestGuestSSHAgentHelper(t *testing.T) {
 	}
 	socketPath := os.Getenv("SSH_AUTH_SOCK")
 	gitSSHCommand := os.Getenv("GIT_SSH_COMMAND")
-	if !strings.Contains(gitSSHCommand, "StrictHostKeyChecking=yes") || !strings.Contains(gitSSHCommand, "UserKnownHostsFile=/etc/ssh/ssh_known_hosts") {
+	if !strings.Contains(gitSSHCommand, "ssh -4") || !strings.Contains(gitSSHCommand, "StrictHostKeyChecking=yes") || !strings.Contains(gitSSHCommand, "UserKnownHostsFile=/etc/ssh/ssh_known_hosts") {
 		t.Fatalf("GIT_SSH_COMMAND = %q", gitSSHCommand)
 	}
 	connection, err := net.Dial("unix", socketPath)

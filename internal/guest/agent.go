@@ -179,7 +179,7 @@ func (agent Agent) runCommand(
 		if !filepath.IsAbs(knownHostsPath) || filepath.Clean(knownHostsPath) != knownHostsPath || strings.ContainsAny(knownHostsPath, " \t\r\n") {
 			return protocol.GuestCommandResult{}, errors.New("Guest SSH known_hosts path must be absolute, clean, and contain no whitespace")
 		}
-		environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=" + knownHostsPath + " -o GlobalKnownHostsFile=/dev/null"
+		environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -4 -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=" + knownHostsPath + " -o GlobalKnownHostsFile=/dev/null"
 	}
 	command.Env = mergedEnvironment(environment)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

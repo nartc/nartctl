@@ -1,7 +1,7 @@
 [Unit]
 Description=nartctl Host agent
-Wants=network-online.target nartctl-owner-agent-bridge.service
-After=network-online.target tailscaled.service nartctl-owner-agent-bridge.service
+Wants=network-online.target nartctl-owner-agent-bridge.service nartctl-network-helper.service
+After=network-online.target tailscaled.service nartctl-owner-agent-bridge.service nartctl-network-helper.service
 
 [Service]
 Type=simple
@@ -32,7 +32,6 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 DevicePolicy=closed
 DeviceAllow=/dev/kvm rw
-DeviceAllow=/dev/net/tun rw
 
 [Install]
 WantedBy=multi-user.target

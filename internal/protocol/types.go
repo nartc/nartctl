@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version                  = 10
+	Version                  = 11
 	MaxEncodedMessageBytes   = 8 * 1024 * 1024
 	MaxRepositoryBundleBytes = 4 * 1024 * 1024
 	MaxSSHAgentPacketBytes   = 256 * 1024

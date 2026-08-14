@@ -50,6 +50,7 @@ func TestInspectorReportsHonestReadyTowerInventory(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.15.1", nil
 		},
+		probeNetwork: func(context.Context) error { return nil },
 		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
 			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
 		},
@@ -78,6 +79,14 @@ func TestInspectorReportsHonestReadyTowerInventory(t *testing.T) {
 	if strings.Contains(string(encoded), ".1password") || strings.Contains(string(encoded), "/dev/kvm") {
 		t.Fatalf("inventory leaked Host-local identity or dependency paths: %s", encoded)
 	}
+
+	inspector.dependencies.probeNetwork = func(context.Context) error {
+		return errors.New("helper unavailable")
+	}
+	unavailable := inspector.Inspect(context.Background(), validTestConfig(), readyHostBuild())
+	if unavailable.Ready || unavailable.Dependencies.NetworkHelper.Readiness != ReadinessUnavailable || !strings.Contains(unavailable.Dependencies.NetworkHelper.Detail, "helper unavailable") {
+		t.Fatalf("network-helper failure did not make Host infrastructure unavailable: %+v", unavailable)
+	}
 }
 
 func TestInspectorSeparatesCoreReadinessFromOwnerUnlock(t *testing.T) {
@@ -101,6 +110,7 @@ func TestInspectorSeparatesCoreReadinessFromOwnerUnlock(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.15.1", nil
 		},
+		probeNetwork: func(context.Context) error { return nil },
 		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
 			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
 		},
@@ -143,6 +153,7 @@ func TestInspectorRejectsConfiguredCapacityBeyondHardware(t *testing.T) {
 		probeVersion: func(context.Context, string) (string, error) {
 			return "1.14.0", nil
 		},
+		probeNetwork: func(context.Context) error { return nil },
 		probeDocker: func(context.Context, DockerConfig) (dockerProbeResult, error) {
 			return dockerProbeResult{Version: "29.7.1", Architecture: "amd64", OwnershipMode: "rootless"}, nil
 		},

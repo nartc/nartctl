@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nartc/nartctl/internal/networkhelper"
 	"github.com/nartc/nartctl/internal/release"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -91,11 +92,12 @@ type StorageInventory struct {
 }
 
 type DependencyInventory struct {
-	KVM          ComponentStatus    `json:"kvm"`
-	Firecracker  ComponentStatus    `json:"firecracker"`
-	Jailer       ComponentStatus    `json:"jailer"`
-	Docker       DockerStatus       `json:"docker"`
-	ImageBuilder ImageBuilderStatus `json:"imageBuilder"`
+	KVM           ComponentStatus    `json:"kvm"`
+	Firecracker   ComponentStatus    `json:"firecracker"`
+	Jailer        ComponentStatus    `json:"jailer"`
+	NetworkHelper ComponentStatus    `json:"networkHelper"`
+	Docker        DockerStatus       `json:"docker"`
+	ImageBuilder  ImageBuilderStatus `json:"imageBuilder"`
 }
 
 type Inventory struct {
@@ -140,6 +142,7 @@ type inspectorDependencies struct {
 	probeDataDir  func(string) error
 	probeKVM      func(string) error
 	probeVersion  func(context.Context, string) (string, error)
+	probeNetwork  func(context.Context) error
 	probeDocker   func(context.Context, DockerConfig) (dockerProbeResult, error)
 	probeBuilder  func(context.Context, DockerConfig, BuildInfo) (imageBuilderProbeResult, error)
 	probeIdentity func(context.Context, GitSSHConfig) (Readiness, string)
@@ -172,6 +175,7 @@ func NewInspector() Inspector {
 		probeDataDir:  probeDataDirectoryAccess,
 		probeKVM:      probeKVMAccess,
 		probeVersion:  probeExecutableVersion,
+		probeNetwork:  (networkhelper.Client{}).Probe,
 		probeDocker:   probeDockerEngine,
 		probeBuilder:  probeInstalledImageBuilder,
 		probeIdentity: probeGitSSHIdentity,
@@ -200,11 +204,12 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config, build Bui
 			Detail:            "storage has not been inspected",
 		},
 		Dependencies: DependencyInventory{
-			KVM:          unavailableComponent("KVM has not been inspected"),
-			Firecracker:  unavailableComponent("Firecracker has not been inspected"),
-			Jailer:       unavailableComponent("Jailer has not been inspected"),
-			Docker:       unavailableDocker("Docker has not been inspected"),
-			ImageBuilder: unavailableImageBuilder("image-builder has not been inspected"),
+			KVM:           unavailableComponent("KVM has not been inspected"),
+			Firecracker:   unavailableComponent("Firecracker has not been inspected"),
+			Jailer:        unavailableComponent("Jailer has not been inspected"),
+			NetworkHelper: unavailableComponent("network-helper has not been inspected"),
+			Docker:        unavailableDocker("Docker has not been inspected"),
+			ImageBuilder:  unavailableImageBuilder("image-builder has not been inspected"),
 		},
 		GitSSHIdentity: GitSSHIdentityStatus{
 			DisplayName:          config.GitSSH.DisplayName,
@@ -241,6 +246,11 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config, build Bui
 		}
 		inventory.Dependencies.Firecracker = inspectExecutable(ctx, dependencies.probeVersion, config.Firecracker.BinaryPath, "Firecracker", config.Firecracker.ExpectedVersion)
 		inventory.Dependencies.Jailer = inspectExecutable(ctx, dependencies.probeVersion, config.Firecracker.JailerPath, "Jailer", config.Firecracker.ExpectedVersion)
+		if err := dependencies.probeNetwork(ctx); err != nil {
+			inventory.Dependencies.NetworkHelper = unavailableComponent("privileged network-helper probe failed: " + err.Error())
+		} else {
+			inventory.Dependencies.NetworkHelper = readyComponent("privileged network-helper accepted the closed probe", "schema-v1")
+		}
 	}
 	if config.Docker == nil {
 		inventory.Dependencies.Docker = unavailableDocker("Docker is not configured")
@@ -260,6 +270,7 @@ func (inspector Inspector) Inspect(ctx context.Context, config Config, build Bui
 		inventory.Dependencies.KVM.Readiness == ReadinessReady &&
 		inventory.Dependencies.Firecracker.Readiness == ReadinessReady &&
 		inventory.Dependencies.Jailer.Readiness == ReadinessReady &&
+		inventory.Dependencies.NetworkHelper.Readiness == ReadinessReady &&
 		inventory.Dependencies.Docker.Readiness == ReadinessReady &&
 		inventory.Dependencies.ImageBuilder.Readiness == ReadinessReady
 	return inventory
@@ -285,6 +296,9 @@ func (inspector Inspector) resolvedDependencies() inspectorDependencies {
 	if dependencies.probeVersion == nil {
 		dependencies.probeVersion = probeExecutableVersion
 	}
+	if dependencies.probeNetwork == nil {
+		dependencies.probeNetwork = (networkhelper.Client{}).Probe
+	}
 	if dependencies.probeDocker == nil {
 		dependencies.probeDocker = probeDockerEngine
 	}
@@ -305,6 +319,7 @@ func (inventory Inventory) Doctor() DoctorReport {
 		{Name: "kvm", Readiness: inventory.Dependencies.KVM.Readiness, Required: true, Detail: inventory.Dependencies.KVM.Detail},
 		{Name: "firecracker", Readiness: inventory.Dependencies.Firecracker.Readiness, Required: true, Detail: inventory.Dependencies.Firecracker.Detail},
 		{Name: "jailer", Readiness: inventory.Dependencies.Jailer.Readiness, Required: true, Detail: inventory.Dependencies.Jailer.Detail},
+		{Name: "network-helper", Readiness: inventory.Dependencies.NetworkHelper.Readiness, Required: true, Detail: inventory.Dependencies.NetworkHelper.Detail},
 		{Name: "docker", Readiness: inventory.Dependencies.Docker.Readiness, Required: true, Detail: inventory.Dependencies.Docker.Detail},
 		{Name: "image-builder", Readiness: inventory.Dependencies.ImageBuilder.Readiness, Required: true, Detail: inventory.Dependencies.ImageBuilder.Detail},
 		{Name: "git-ssh-identity", Readiness: inventory.GitSSHIdentity.Readiness, Required: false, Detail: inventory.GitSSHIdentity.Detail},

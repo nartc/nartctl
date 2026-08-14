@@ -2949,8 +2949,10 @@ sets up that identity before starting the VMM, passes the TAP and MAC to the
 Firecracker API before `InstanceStart`, and appends the matching static Guest
 IPv4 kernel configuration. Failed launches clean up partially established Host
 state; cold boot reapplies the same identity idempotently; destroy removes it.
-The production Host does not inject a manager yet, so normal WorkOrders do not
-change TAP or nftables state and `privateNetworkIsolation` remains `unproven`.
+Protocol version 11 injects the unprivileged helper client into the production
+Host, so normal WorkOrders set up the TAP and nftables boundary before starting
+Firecracker. `privateNetworkIsolation` remains `unproven` until the live
+qualification matrix succeeds.
 The narrow privilege boundary exists as a separate `nartctl-host
 network-helper` service mode. Its mode-0600
 Unix socket accepts only a closed, bounded `probe`, `setup`, or `cleanup`
@@ -2971,10 +2973,13 @@ The matching Guest boot contract atomically publishes public resolvers and the
 GitHub-published Ed25519 host key. A relay-enabled command force-selects batch
 OpenSSH, strict host-key checking, that pinned file, and no ambient fallback.
 This is a deliberately narrow GitHub platform-v1 bootstrap, not the final
-Template-provided allowed-host/`known_hosts` model. The next increment wires the
-unprivileged Host client to this helper, exposes readiness and operator status,
-bumps the Guest protocol, and runs the documented live isolation matrix before
-any `privateNetworkIsolation: ready` claim.
+Template-provided allowed-host/`known_hosts` model. The production Host now
+requires the helper's closed probe for readiness, advertises that dependency in
+`HostHello`, injects the client into Firecracker, and exposes
+`nartctl-host network-status --json`. The helper service alone retains
+`CAP_NET_ADMIN` and `/dev/net/tun`; the main Host unit has neither. The
+documented live isolation matrix remains mandatory before any
+`privateNetworkIsolation: ready` claim.
 
 The current native recovery action opens the identity-bound Firecracker vsock
 listener before cold boot, durably records `waiting-for-guest-agent`, and then
@@ -3079,6 +3084,13 @@ Each phase ends with a real operator path and a recovery test.
   evidence, and idempotent replay that preserves subsequent writable changes.
   This is the bridge into Environment/Template and coding-harness work; it does
   not substitute for the Host SSH relay or claim arbitrary network clone.
+- Add a least-privilege Firecracker network boundary: an unprivileged Host
+  client, a separately supervised `CAP_NET_ADMIN` helper, deterministic TAP
+  identity, and per-Sandbox nftables forwarding/NAT policy. Require the helper
+  for Host readiness, publish a stable operator status, and qualify the exact
+  production path with positive DNS/GitHub SSH plus controlled negative Host,
+  router, LAN, tailnet, and peer-Guest canaries before reporting private network
+  isolation as ready.
 
 ### Phase 2 — real vfkit vertical slice on m2
 

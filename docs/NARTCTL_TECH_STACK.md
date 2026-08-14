@@ -884,7 +884,7 @@ commits are preserved. Host persists the same evidence in `accepted-work.json`
 before executing the workload. The initial contract is intentionally
 networkless and requires a Git-capable base image.
 
-Protocol version 10 adds the first subject-scoped Host SSH-agent relay to the
+Protocol version 10 added the first subject-scoped Host SSH-agent relay to the
 production WorkOrder command path. When the selected Host uses `gitSsh.mode:
 agent`, the Host binds a relay implementation to the accepted Sandbox's current
 attempt, execution epoch, and fencing token. The Guest creates
@@ -911,8 +911,9 @@ metadata, loopback, link-local, multicast, RFC 1918, ULA, Tailscale, live
 Host/on-link/gateway, peer-Guest, public-hairpin alias, and Template-denied
 destinations, including IPv4-mapped IPv6 and mixed safe/unsafe DNS answers.
 This package is complemented by the native Linux backend below, but neither
-unit-tested layer is by itself a qualified Guest network. The live positive and
-negative isolation matrix remains required before the Host reports
+unit-tested layer is by itself a qualified Guest network. Protocol version 11
+wires both layers into production. The live positive and negative isolation
+matrix remains required before the platform qualification reports
 `privateNetworkIsolation: ready`.
 
 The Firecracker package now defines an optional injected `NetworkManager` and a
@@ -923,8 +924,8 @@ Guest MAC is locally administered and unicast. With a manager injected, setup
 precedes the VMM, the Firecracker Unix API receives the NIC before
 `InstanceStart`, static IPv4 configuration is appended to the kernel command
 line, failure unwinds network state, cold boot reapplies it, and destroy cleans
-it. `cmd/nartctl-host` deliberately does not inject the client yet, so this is
-a tested lifecycle/ABI seam rather than a production networking claim.
+it. `cmd/nartctl-host` injects the unprivileged client in production, so every
+Firecracker launch must complete helper setup before the VMM starts.
 The least-privilege execution boundary is a second mode of the exact installed
 Go binary, supervised as `nartctl-network-helper.service`. Only this process
 receives `CAP_NET_ADMIN` and `/dev/net/tun`; the main Host talks to its mode-0600
@@ -945,8 +946,14 @@ subject-scoped SSH-agent relay receive a forced OpenSSH command with batch mode,
 strict host-key checking, the pinned system file, and no user/global fallback.
 This GitHub-specific platform-v1 pin enables the first end-to-end Git proof; it
 does not replace the architecture's general Template-owned `known_hosts`
-contract. Production Host/helper dependency wiring, readiness evidence, and
-the live matrix remain the qualification work.
+contract. The main Host service wants and starts after the helper, no longer has
+`/dev/net/tun`, and refuses startup readiness when the closed helper probe
+fails. `nartctl-host network-status --json` exposes the same stable operator
+check. The checked-in qualification generator creates a bounded WorkOrder that
+must prove public DNS and pinned GitHub SSH while controlled Host, router, LAN,
+tailnet, and peer-Guest canaries remain unreachable. Those live results, not
+unit tests or service readiness alone, are the evidence for a later
+`privateNetworkIsolation: ready` qualification.
 
 The Controller persists its general-purpose Sandbox desired state separately
 from Host observations. Sandbox ID, WorkOrder, Host, and Template identity are
